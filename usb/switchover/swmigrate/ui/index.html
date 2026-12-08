@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Copyright (C) 2026 notthepotato and contributors -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Switchover</title>
+<style>
+  :root {
+    --bg: #f4f5f9; --card: #ffffff; --ink: #1b2130; --muted: #5d6679; --line: #e1e5ee;
+    --accent: #1f7a6d; --accent-ink: #ffffff; --accent-soft: #e3f2ef;
+    --warn: #8a5a00; --warn-bg: #fff6e0; --bad: #a3242f; --bad-bg: #fdecee; --ok: #1f7a3a;
+    --radius: 12px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #14171f; --card: #1d212c; --ink: #e7eaf2; --muted: #9aa3b5; --line: #2d3342;
+            --accent: #3fb7a3; --accent-ink: #08201c; --accent-soft: #1d3632;
+            --warn: #ffcf70; --warn-bg: #3a2f14; --bad: #ff8a94; --bad-bg: #3b1c21; --ok: #7ddc96; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 15px/1.5 "Noto Sans", "Segoe UI", system-ui, sans-serif; }
+  header { padding: 22px 28px 10px; max-width: 920px; margin: 0 auto; }
+  .brand { font-size: 22px; font-weight: 700; letter-spacing: .2px; }
+  .brand span { color: var(--accent); }
+  .tag { color: var(--muted); margin-top: 2px; }
+  ol.steps { list-style: none; display: flex; gap: 6px; padding: 0; margin: 16px 0 0; flex-wrap: wrap; }
+  ol.steps li { padding: 4px 12px; border-radius: 999px; background: var(--card); color: var(--muted);
+                border: 1px solid var(--line); font-size: 13px; }
+  ol.steps li.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  ol.steps li.done { color: var(--ink); }
+  main { max-width: 920px; margin: 0 auto; padding: 8px 28px 60px; }
+  h1 { font-size: 24px; margin: 18px 0 4px; }
+  h2 { font-size: 17px; margin: 22px 0 8px; }
+  p.sub { color: var(--muted); margin: 0 0 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+          padding: 14px 16px; margin: 10px 0; }
+  .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .grow { flex: 1; min-width: 200px; }
+  .muted { color: var(--muted); }
+  .small { font-size: 13px; }
+  .badge { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft);
+           color: var(--accent); font-weight: 600; }
+  .badge.grey { background: var(--line); color: var(--muted); }
+  button { font: inherit; border-radius: 9px; border: 1px solid var(--line); background: var(--card);
+           color: var(--ink); padding: 8px 16px; cursor: pointer; }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  input[type=text], input[type=password] { font: inherit; padding: 8px 10px; border-radius: 9px;
+           border: 1px solid var(--line); background: var(--bg); color: var(--ink); min-width: 260px; width: min(460px, 100%); }
+  .note { border-radius: 10px; padding: 10px 14px; margin: 10px 0; }
+  .note.warn { background: var(--warn-bg); color: var(--warn); }
+  .note.bad { background: var(--bad-bg); color: var(--bad); }
+  .note.info { background: var(--accent-soft); color: var(--ink); }
+  .cat { display: grid; grid-template-columns: 26px 1fr auto; gap: 4px 10px; align-items: start; }
+  .cat input[type=checkbox] { width: 18px; height: 18px; margin-top: 3px; }
+  .cat .size { color: var(--muted); white-space: nowrap; }
+  .cat .detail { grid-column: 2 / 4; }
+  .sublist { margin: 6px 0 0; padding: 0; list-style: none; }
+  .sublist li { display: flex; gap: 8px; align-items: center; padding: 3px 0; }
+  .sublist li .muted { margin-left: auto; }
+  .bar { height: 12px; background: var(--line); border-radius: 999px; overflow: hidden; margin: 12px 0 6px; }
+  .bar > div { height: 100%; background: var(--accent); width: 0; transition: width .3s; }
+  .choice { cursor: pointer; }
+  .choice.on { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+  .choice.off { opacity: .55; cursor: not-allowed; }
+  .footer { display: flex; justify-content: space-between; margin-top: 22px; gap: 10px; }
+  .result { display: grid; grid-template-columns: 18px 210px 1fr; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+  .result:last-child { border-bottom: 0; }
+  .ok { color: var(--ok); } .no { color: var(--bad); }
+  .spin { display: inline-block; width: 16px; height: 16px; border: 2px solid var(--line);
+          border-top-color: var(--accent); border-radius: 50%; animation: s 1s linear infinite; vertical-align: -3px; }
+  @keyframes s { to { transform: rotate(360deg); } }
+  details summary { cursor: pointer; color: var(--muted); }
+  code { background: var(--bg); padding: 1px 5px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">Switch<span>over</span></div>
+  <div class="tag">Bring your files, browsers, settings and apps from Windows to Linux.</div>
+  <ol class="steps" id="steps"></ol>
+</header>
+<main id="app"></main>
+<script>
+"use strict";
+const TOKEN = new URLSearchParams(location.hash.slice(1)).get("t") || "";
+const STEPS = ["Find Windows", "Choose", "Destination", "Copy"];
+const S = { env: null, inv: null, user: null, sel: null, target: { kind: "home", path: "" },
+            plan: null, timer: null, planTimer: null };
+
+// ---- helpers --------------------------------------------------------------
+async function api(path, body) {
+  const opts = { headers: { "X-Switchover-Token": TOKEN } };
+  if (body !== undefined) {
+    opts.method = "POST";
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const r = await fetch(path, opts);
+  let data = {};
+  try { data = await r.json(); } catch (e) { data = { error: "No answer from Switchover." }; }
+  if (!r.ok && !data.error) data.error = "Error " + r.status;
+  return data;
+}
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "class") el.className = v;
+    else if (k === "checked" || k === "disabled" || k === "value") el[k] = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+function human(n) {
+  if (n === null || n === undefined) return "?";
+  const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return (i === 0 ? n.toFixed(0) : n.toFixed(1)) + " " + u[i];
+}
+function show(step, ...nodes) {
+  clearInterval(S.timer);
+  const steps = document.getElementById("steps");
+  steps.replaceChildren(...STEPS.map((s, i) =>
+    h("li", { class: i === step ? "on" : (i < step ? "done" : "") }, (i + 1) + ". " + s)));
+  document.getElementById("app").replaceChildren(...nodes.flat().filter(n => n !== null && n !== undefined && n !== false));
+  window.scrollTo(0, 0);
+}
+function plural(n, word) { return n + " " + word + (n === 1 ? "" : "s"); }
+function note(kind, ...text) { return h("div", { class: "note " + kind }, ...text); }
+function spinner(text) { return h("p", {}, h("span", { class: "spin" }), " ", text); }
+function currentUser() { return S.inv.users.find(u => u.name === S.user); }
+
+// ---- 1. find Windows -----------------------------------------------------------
+async function findScreen() {
+  const list = h("div", {}, spinner("Looking for Windows on this computer..."));
+  const boot = h("div");
+  const pathInput = h("input", { type: "text", placeholder: "/media/" + (S.env.user || "you") + "/USB/switchover-bundle" });
+  const openErr = h("div");
+  show(0,
+    h("h1", {}, "Where's Windows?"),
+    h("p", { class: "sub" }, "Switchover only reads from Windows. It never changes anything on that drive."),
+    S.env.live ? note("info", "You're running Linux from the USB stick without installing it. ",
+      "Anything copied into this session disappears when you restart, so on the next step choose ",
+      h("b", {}, "Save a bundle"), " to a USB drive. After installing Linux, run Switchover again and open that bundle.") : null,
+    S.env.wifi_exports ? note("info", `Found ${S.env.wifi_exports} Wi-Fi networks exported from Windows on this stick.`) : null,
+    list,
+    h("h2", {}, "Or open a folder"),
+    h("p", { class: "sub" }, "A Switchover bundle you saved earlier, or a Windows drive that's already open."),
+    h("div", { class: "row" }, pathInput,
+      h("button", { onclick: async () => {
+        openErr.replaceChildren();
+        const r = await api("/api/open", { path: pathInput.value });
+        if (r.ok) scanningScreen(); else openErr.replaceChildren(note("bad", r.error));
+      } }, "Open")),
+    openErr,
+    boot);
+  loadDisks(list);
+  if (!S.env.live) loadBootCheck(boot);
+}
+
+async function loadDisks(list) {
+  list.replaceChildren(spinner("Looking for Windows on this computer..."));
+  const r = await api("/api/disks", {});
+  if (r.error) { list.replaceChildren(note("bad", r.error)); return; }
+  const parts = r.partitions || [];
+  const cards = parts.map(p => diskCard(p, list));
+  if (!parts.some(p => p.windows || p.locked)) {
+    cards.unshift(note("warn", "No Windows drive found. If Windows is on this PC, start it and choose ",
+      h("b", {}, "Restart"), " (not Shut down), then try again. Or run the Get Ready helper from the stick in Windows."));
+  }
+  list.replaceChildren(...cards,
+    h("button", { onclick: () => loadDisks(list) }, "Look again"));
+}
+
+function diskCard(p, list) {
+  const name = p.label || p.device;
+  const meta = [human(p.size), p.model, p.removable ? "removable" : null].filter(Boolean).join(" · ");
+  if (p.locked) {
+    const key = h("input", { type: "password", placeholder: "BitLocker recovery key (48 digits)" });
+    const err = h("div");
+    return h("div", { class: "card" },
+      h("div", { class: "row" }, h("b", { class: "grow" }, name), h("span", { class: "badge grey" }, "Locked")),
+      h("div", { class: "muted small" }, meta),
+      h("p", { class: "small" }, "This drive is encrypted with BitLocker. Enter its recovery key: it's at ",
+        h("code", {}, "aka.ms/myrecoverykey"), ", or the Get Ready helper shows it."),
+      h("div", { class: "row" }, key, h("button", { onclick: async (e) => {
+        e.target.disabled = true; err.replaceChildren(spinner("Unlocking..."));
+        const r = await api("/api/unlock", { device: p.device, key: key.value });
+        e.target.disabled = false;
+        if (r.ok) loadDisks(list); else err.replaceChildren(note("bad", r.error));
+      } }, "Unlock")), err);
+  }
+  const status = p.windows ? h("span", { class: "badge" }, "Windows")
+    : h("span", { class: "badge grey" }, p.mountpoint ? "Not Windows" : "Couldn't open");
+  return h("div", { class: "card" },
+    h("div", { class: "row" },
+      h("div", { class: "grow" }, h("b", {}, name), h("div", { class: "muted small" }, meta)),
+      status,
+      p.windows ? h("button", { class: "primary", onclick: async () => {
+        const r = await api("/api/open", { path: p.mountpoint });
+        if (r.ok) scanningScreen(); else alert(r.error);
+      } }, "Use this") : null),
+    p.error ? note("warn", p.error) : null);
+}
+
+async function loadBootCheck(box) {
+  const b = await api("/api/bootcheck");
+  if (!b.applicable || !b.issues || !b.issues.length) { box.replaceChildren(); return; }
+  const menu = h("input", { type: "checkbox", checked: b.can_fix_menu, disabled: !b.can_fix_menu });
+  const clock = h("input", { type: "checkbox", checked: b.can_fix_clock, disabled: !b.can_fix_clock });
+  const msg = h("div");
+  box.replaceChildren(h("h2", {}, "Dual-boot check"), h("div", { class: "card" },
+    ...b.issues.map(i => h("p", {}, "• " + i)),
+    b.can_fix_menu ? h("label", { class: "row" }, menu, "Show Windows in the boot menu (wait 10 seconds to choose)") : null,
+    b.can_fix_clock ? h("label", { class: "row" }, clock, "Make Linux read the clock the way Windows does") : null,
+    h("p", {}, h("button", { onclick: async (e) => {
+      e.target.disabled = true; msg.replaceChildren(spinner("Fixing (it will ask for your password)..."));
+      const r = await api("/api/bootcheck/fix", { menu: menu.checked, clock: clock.checked, timeout: 10 });
+      msg.replaceChildren(note(r.ok ? "info" : "bad", r.message || r.error));
+      e.target.disabled = false;
+    } }, "Fix")), msg));
+}
+
+// ---- reading the drive -------------------------------------------------------------
+function scanningScreen() {
+  const msg = h("p", {}, spinner("Reading..."));
+  show(0, h("h1", {}, "Reading what's there"), h("p", { class: "sub" },
+    "Measuring folders can take a few minutes on a big drive."), msg);
+  S.timer = setInterval(async () => {
+    const r = await api("/api/scan");
+    if (r.phase === "running") { msg.replaceChildren(spinner(r.message || "Reading...")); return; }
+    clearInterval(S.timer);
+    if (r.phase === "failed" || r.error) { show(0, h("h1", {}, "Couldn't read that"), note("bad", r.error),
+      h("button", { onclick: findScreen }, "Back")); return; }
+    S.inv = r.inventory;
+    if (!S.inv.users.length) { show(0, h("h1", {}, "No user accounts"), note("warn", "No Windows user folders were found."),
+      h("button", { onclick: findScreen }, "Back")); return; }
+    if (S.inv.users.length === 1) { pickUser(S.inv.users[0].name); } else { userScreen(); }
+  }, 700);
+}
+
+function userScreen() {
+  show(1, h("h1", {}, "Whose stuff?"),
+    h("p", { class: "sub" }, "Pick one account. You can run Switchover again for the others."),
+    ...S.inv.users.map(u => {
+      const total = Object.values(u.folders).reduce((a, f) => a + (f.stats ? f.stats.bytes : 0), 0);
+      return h("div", { class: "card choice", onclick: () => pickUser(u.name) },
+        h("div", { class: "row" }, h("b", { class: "grow" }, u.name), h("span", { class: "muted" }, human(total) + " in folders")));
+    }),
+    h("div", { class: "footer" }, h("button", { onclick: findScreen }, "Back")));
+}
+
+function pickUser(name) {
+  S.user = name;
+  const u = currentUser();
+  const off = new Set(S.env.default_off);
+  S.sel = {
+    user: name,
+    categories: S.env.categories.filter(c => !off.has(c) && available(c, u)),
+    browsers: u.browsers.map(b => b.id),
+    wifi: S.inv.wifi.filter(w => w.supported).map(w => w.name),
+    steam: u.steam.map(g => g.appid),
+    apps: u.apps.filter(a => installable(a)).map(a => a.name),
+    apply_settings: true,
+    delete_wifi_export: false,
+  };
+  pickScreen();
+}
+
+function installable(a) {
+  if (a.status === "native" && (a.flatpak || a.apt)) return true;
+  return a.status === "alternative" && a.alternatives.some(x => x.flatpak || x.apt);
+}
+
+function available(c, u) {
+  const f = u.folders[c];
+  if (f) return !!f.path && (f.stats.files > 0);
+  if (c === "browsers") return u.browsers.length > 0;
+  if (c === "fonts") return u.fonts.length > 0;
+  if (c === "steam") return u.steam.length > 0;
+  if (c === "wifi") return S.inv.wifi.some(w => w.supported);
+  if (c === "apps") return u.apps.some(a => a.status !== "ignore");
+  if (c === "settings") { const s = u.settings; return !!(s.wallpaper || s.dark_mode !== null || s.keyboard_xkb.length || S.inv.windows.timezone); }
+  return false;
+}
+
+// ---- 2. choose ---------------------------------------------------------------------
+function pickScreen() {
+  const u = currentUser();
+  const w = S.inv.windows;
+  const from = S.inv.kind === "bundle" ? "From your bundle" : [w.product, w.computer_name].filter(Boolean).join(" on ");
+  const warnings = [...S.inv.warnings, ...u.notes].map(t => note("warn", t));
+  const rows = S.env.categories.map(c => catRow(c, u));
+  show(1, h("h1", {}, "What should come along?"), h("p", { class: "sub" }, (from ? from + " · " : "") + "account " + u.name),
+    ...warnings, ...rows,
+    h("div", { class: "footer" },
+      h("button", { onclick: () => (S.inv.users.length > 1 ? userScreen() : findScreen()) }, "Back"),
+      h("button", { class: "primary", onclick: whereScreen }, "Next")));
+}
+
+function toggleIn(list, value, on) {
+  const i = list.indexOf(value);
+  if (on && i < 0) list.push(value);
+  if (!on && i >= 0) list.splice(i, 1);
+}
+
+function catRow(c, u) {
+  const ok = available(c, u);
+  const box = h("input", { type: "checkbox", checked: S.sel.categories.includes(c), disabled: !ok,
+    onchange: e => toggleIn(S.sel.categories, c, e.target.checked) });
+  let size = "", detail = null;
+  const f = u.folders[c];
+  if (f) {
+    if (f.path) {
+      size = human(f.stats.bytes) + " · " + plural(f.stats.files, "file");
+      const bits = [f.windows_path];
+      if (f.stats.online_only) bits.push(f.stats.online_only + " online-only files can't come along (they're only in the cloud)");
+      if (f.stats.unreadable) bits.push(f.stats.unreadable + " can't be read (no permission) and will be skipped");
+      detail = h("div", { class: "muted small" }, bits.join(" · "));
+    } else {
+      detail = h("div", { class: "muted small" }, f.note || "Not found");
+    }
+  } else if (c === "browsers") {
+    detail = u.browsers.length ? h("ul", { class: "sublist" }, ...u.browsers.map(b => h("li", {},
+      h("input", { type: "checkbox", checked: S.sel.browsers.includes(b.id), onchange: e => toggleIn(S.sel.browsers, b.id, e.target.checked) }),
+      browserName(b.browser) + " · " + b.name,
+      h("span", { class: "muted small" }, b.family === "firefox" ? "everything, including passwords"
+        : "bookmarks and history" + (b.bookmarks ? " (" + b.bookmarks + " bookmarks)" : ""))))) :
+      h("div", { class: "muted small" }, "No browser profiles found.");
+    size = human(u.browsers.reduce((a, b) => a + b.stats.bytes, 0));
+  } else if (c === "settings") {
+    const s = u.settings, items = [];
+    if (s.wallpaper) items.push("wallpaper");
+    if (s.dark_mode !== null) items.push(s.dark_mode ? "dark mode" : "light mode");
+    if (S.inv.windows.timezone) items.push("time zone " + S.inv.windows.timezone);
+    if (s.keyboard_xkb.length) items.push("keyboard " + s.keyboard_xkb.join(" + "));
+    detail = h("div", {}, h("div", { class: "muted small" }, items.join(" · ") || "Nothing found."),
+      ok ? h("label", { class: "row small" }, h("input", { type: "checkbox", checked: S.sel.apply_settings,
+        onchange: e => { S.sel.apply_settings = e.target.checked; } }), "Apply them to this desktop now") : null);
+  } else if (c === "fonts") {
+    size = plural(u.fonts.length, "font");
+    detail = h("div", { class: "muted small" }, u.fonts.length ? u.fonts.map(x => x.name).slice(0, 6).join(", ") + (u.fonts.length > 6 ? ", ..." : "")
+      : "Only fonts you installed yourself come along (not Windows' own fonts).");
+  } else if (c === "wifi") {
+    if (!S.inv.wifi.length) {
+      detail = h("div", { class: "muted small" }, "No Wi-Fi networks were exported. Windows keeps Wi-Fi passwords locked, so run ",
+        h("b", {}, "Get ready (run in Windows).bat"), " from the stick inside Windows first.");
+    } else {
+      detail = h("div", {}, h("ul", { class: "sublist" }, ...S.inv.wifi.map(w => h("li", {},
+        h("input", { type: "checkbox", checked: S.sel.wifi.includes(w.name), disabled: !w.supported,
+          onchange: e => toggleIn(S.sel.wifi, w.name, e.target.checked) }),
+        w.name, h("span", { class: "muted small" }, w.supported ? (w.key ? "with password" : "open network") : w.note)))),
+        h("label", { class: "row small" }, h("input", { type: "checkbox", checked: S.sel.delete_wifi_export,
+          onchange: e => { S.sel.delete_wifi_export = e.target.checked; } }),
+          "Delete the exported Wi-Fi password files from the stick afterwards"));
+    }
+  } else if (c === "apps") {
+    const shown = u.apps.filter(a => a.status !== "ignore");
+    const count = st => shown.filter(a => a.status === st).length;
+    size = plural(shown.length, "app");
+    detail = h("div", {},
+      h("div", { class: "muted small" }, `${count("native") + count("preinstalled")} have Linux versions · ${count("alternative")} have alternatives · `
+        + `${count("web") + count("windows-only")} web or Windows-only · ${count("unknown")} not in our list. You'll get a list and an install script.`),
+      h("details", {}, h("summary", {}, "Choose which to put in the install script"),
+        h("ul", { class: "sublist" }, ...shown.map(a => h("li", {},
+          h("input", { type: "checkbox", checked: S.sel.apps.includes(a.name), disabled: !installable(a),
+            onchange: e => toggleIn(S.sel.apps, a.name, e.target.checked) }),
+          a.name, h("span", { class: "muted small" }, appHint(a)))))));
+  } else if (c === "steam") {
+    size = human(u.steam.reduce((a, g) => a + g.size, 0));
+    detail = u.steam.length ? h("ul", { class: "sublist" }, ...u.steam.map(g => h("li", {},
+      h("input", { type: "checkbox", checked: S.sel.steam.includes(g.appid), onchange: e => toggleIn(S.sel.steam, g.appid, e.target.checked) }),
+      g.name, h("span", { class: "muted small" }, human(g.size))))) : h("div", { class: "muted small" }, "No Steam games found.");
+  }
+  return h("div", { class: "card cat" }, box, h("b", {}, S.env.labels[c]), h("span", { class: "size" }, size), h("div", { class: "detail" }, detail));
+}
+
+function browserName(b) {
+  return { firefox: "Firefox", chrome: "Chrome", edge: "Edge", brave: "Brave", vivaldi: "Vivaldi", chromium: "Chromium", opera: "Opera" }[b] || b;
+}
+function appHint(a) {
+  if (a.status === "native") return a.flatpak ? "Linux version" : (a.url ? "Linux version (download)" : "Linux version");
+  if (a.status === "preinstalled") return "already here";
+  if (a.status === "alternative") return "use " + a.alternatives.map(x => x.name).join(" or ");
+  if (a.status === "web") return "use it in the browser";
+  if (a.status === "windows-only") return "Windows only";
+  return "not in our list";
+}
+
+// ---- 3. destination ---------------------------------------------------------------
+function whereScreen() {
+  if (!S.sel.categories.length) { alert("Pick at least one thing to bring."); return; }
+  if (S.env.live && S.target.kind === "home") S.target.kind = "bundle";
+  const planBox = h("div");
+  const path = h("input", { type: "text", value: S.target.path, placeholder: "/media/" + (S.env.user || "you") + "/USB/switchover-bundle",
+    oninput: e => { S.target.path = e.target.value; schedulePlan(planBox, start); } });
+  const start = h("button", { class: "primary", disabled: true, onclick: begin }, "Start copying");
+  const homeCard = h("div", { class: "card choice " + (S.env.live ? "off" : "") + (S.target.kind === "home" ? " on" : ""),
+    onclick: () => { if (!S.env.live) { S.target.kind = "home"; whereScreen(); } } },
+    h("b", {}, "Into this Linux account"), h("div", { class: "muted small" },
+      S.env.live ? "Not available in a live session: it would be lost when you restart."
+                 : "Straight into " + S.env.home + ". Use this for dual boot, or when Windows is on another drive."));
+  const bundleCard = h("div", { class: "card choice" + (S.target.kind === "bundle" ? " on" : ""),
+    onclick: e => { if (e.target !== path && S.target.kind !== "bundle") { S.target.kind = "bundle"; whereScreen(); } } },
+    h("b", {}, "Save a bundle"), h("div", { class: "muted small" },
+      "Copies everything into one folder, for example on a USB drive. Use this before erasing Windows: ",
+      "install Linux, then run Switchover and open the bundle."),
+    S.target.kind === "bundle" ? h("div", { class: "row", style: "margin-top:8px" }, path) : null);
+  show(2, h("h1", {}, "Where should it go?"), homeCard, bundleCard, planBox,
+    h("div", { class: "footer" }, h("button", { onclick: pickScreen }, "Back"), start));
+  schedulePlan(planBox, start, 0);
+}
+
+function schedulePlan(box, start, delay = 400) {
+  clearTimeout(S.planTimer);
+  S.planTimer = setTimeout(async () => {
+    box.replaceChildren(spinner("Checking space..."));
+    const p = await api("/api/plan", { selection: S.sel, target: S.target });
+    S.plan = p;
+    if (p.error) { box.replaceChildren(note("bad", p.error)); start.disabled = true; return; }
+    box.replaceChildren(h("div", { class: "card" },
+      h("div", { class: "row" }, h("b", { class: "grow" }, "Total: " + human(p.total_bytes) + " · " + plural(p.total_files, "file")),
+        h("span", { class: "muted" }, human(p.free_bytes) + " free there")),
+      ...p.items.map(i => h("div", { class: "row small" }, h("span", { class: "grow" }, i.label), h("span", { class: "muted" }, human(i.bytes))))),
+      ...p.warnings.map(w => note("warn", w)), ...p.problems.map(w => note("bad", w)));
+    start.disabled = !p.ok;
+  }, delay);
+}
+
+async function begin() {
+  const r = await api("/api/start", { selection: S.sel, target: S.target });
+  if (!r.ok) { alert(r.error); return; }
+  progressScreen();
+}
+
+// ---- 4. copying ---------------------------------------------------------------------
+function progressScreen() {
+  const bar = h("div"), step = h("b"), cur = h("div", { class: "muted small" }), counts = h("div", { class: "small" });
+  const stop = h("button", { onclick: async () => { stop.disabled = true; await api("/api/cancel", {}); } }, "Stop");
+  show(3, h("h1", {}, "Copying"), h("p", { class: "sub" }, "You can keep using the computer. Stopping is safe: run it again later and it picks up where it left off."),
+    h("div", { class: "card" }, step, h("div", { class: "bar" }, bar), cur, counts), h("div", { class: "footer" }, h("span"), stop));
+  S.timer = setInterval(async () => {
+    const p = await api("/api/progress");
+    const pct = p.total_bytes ? Math.min(100, 100 * p.done_bytes / p.total_bytes) : (p.phase === "running" ? 0 : 100);
+    bar.style.width = pct.toFixed(1) + "%";
+    step.textContent = (p.step || "Starting") + " · " + pct.toFixed(0) + "%";
+    cur.textContent = p.current || "";
+    counts.textContent = `${p.copied} copied · ${p.already_there} already there · ${p.renamed} kept side by side · ${p.error_count} problems`;
+    if (["done", "failed", "cancelled"].includes(p.phase)) { clearInterval(S.timer); doneScreen(p); }
+  }, 500);
+}
+
+function doneScreen(p) {
+  const title = { done: "All done", failed: "That didn't finish", cancelled: "Stopped" }[p.phase];
+  const home = S.target.kind === "home";
+  const extra = h("div");
+  const results = p.results.map(r => h("div", { class: "result" },
+    h("span", { class: r.ok ? "ok" : "no" }, r.ok ? "✓" : "!"), h("b", {}, r.label), h("span", {}, r.message)));
+  const next = home ? [
+    "Passwords from Chrome or Edge: import the CSV file you exported in Windows into your browser, then delete that file.",
+    "Keyboard changes show up after you log out and back in.",
+  ] : [
+    "Check the bundle folder, then install Linux.",
+    "After installing, plug this drive in, run Switchover and open the bundle folder.",
+    "The bundle has your Wi-Fi passwords in it if you brought them. Delete it once you've imported it.",
+  ];
+  show(3, h("h1", {}, title),
+    p.message ? note(p.phase === "done" ? "info" : "warn", p.message) : null,
+    results.length ? h("div", { class: "card" }, ...results) : null,
+    p.errors.length ? h("details", { class: "card" }, h("summary", {}, p.error_count + " files had problems"),
+      h("ul", { class: "small" }, ...p.errors.slice(0, 50).map(e => h("li", {}, e)))) : null,
+    h("h2", {}, "Next"), h("ul", {}, ...next.map(t => h("li", {}, t))),
+    h("div", { class: "row" },
+      h("button", { onclick: () => api("/api/open-path", { path: p.report_dir }) }, home ? "Open the Switchover folder" : "Open the bundle's reports"),
+      home && S.sel.categories.includes("apps") && p.phase === "done" ? h("button", { class: "primary", onclick: async () => {
+        const r = await api("/api/run-installer", {});
+        extra.replaceChildren(r.ok ? note("info", "The installer opened in a terminal window.") : note("bad", r.error));
+      } }, "Install my apps") : null,
+      p.phase !== "done" ? h("button", { onclick: whereScreen }, "Try again") : null,
+      h("button", { onclick: () => api("/api/quit", {}).then(() => window.close()) }, "Close Switchover")),
+    extra);
+}
+
+// ---- start -------------------------------------------------------------------------
+(async () => {
+  if (!TOKEN) { show(0, note("bad", "Open Switchover from the address it printed in the terminal.")); return; }
+  S.env = await api("/api/env");
+  if (S.env.error) { show(0, note("bad", S.env.error)); return; }
+  findScreen();
+})();
+</script>
+</body>
+</html>

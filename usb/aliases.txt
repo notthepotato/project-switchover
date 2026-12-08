@@ -1,0 +1,66 @@
+# ===========================================================================
+#  Switchover ISO names (aliases.txt)
+# ===========================================================================
+#
+#  Drop .iso files into the ISO folder. Folders inside ISO become submenus.
+#  This file gives them friendlier names in the boot menu.
+#
+#  The rules run every time the stick boots, so a new ISO that matches an
+#  existing rule gets its name automatically. Nothing to re-run.
+#
+#  RULES (one per line; for each ISO the FIRST matching rule wins)
+#
+#    alias  'pattern'  'Menu name'   matches the ISO's FILE NAME
+#    label  'pattern'  'Menu name'   matches the ISO's own VOLUME LABEL
+#                                    (still works if you rename the file;
+#                                    GRUB may only see its first 16 letters)
+#    folder 'pattern'  'Menu name'   names a subfolder of ISO
+#    hide   'pattern'                hides matching files and folders
+#
+#  PATTERNS
+#    kubuntu            a plain word matches anywhere in the name
+#    .*                 means "anything"
+#    ^  and  $          mean "starts with" and "ends with"
+#    [0-9]+             a number;  [0-9.]+  a version like 24.04.1
+#    [Uu]buntu          matching is case-sensitive, so list both cases
+#    ( )                captures that part; put ${m1} (or ${m2}, ${m3})
+#                       in the menu name to show it
+#
+#  RULES OF THUMB
+#    - Always use 'single quotes'.
+#    - Don't use " or \ in menu names, and no $ except ${m1} ${m2} ${m3}.
+#    - Don't start a pattern or a menu name with -  (write [-] instead).
+#    - Write [0-9] instead of \d. GRUB doesn't understand \d.
+#    - No spaces in ISO file names or folder names, and don't start them
+#      with -  GRUB and some distros can't handle either.
+#    - On Windows, double-click "Preview menu.bat" to check your rules and
+#      see the menu without rebooting.
+#
+# ===========================================================================
+
+
+# --- folders --------------------------------------------------------------
+folder '^tools$'                          'Rescue and tools'
+folder '^old$'                            'Older versions'
+
+
+# --- by file name ---------------------------------------------------------
+alias '^kubuntu-([0-9.]+)-desktop'        'Kubuntu ${m1}'
+alias '^ubuntu-([0-9.]+)-desktop'         'Ubuntu ${m1} Desktop'
+alias '^ubuntu-([0-9.]+)-live-server'     'Ubuntu ${m1} Server'
+alias '^linuxmint-([0-9.]+)-(cinnamon|mate|xfce)' 'Linux Mint ${m1} (${m2})'
+alias '^debian-live-([0-9.]+)-amd64-kde'  'Debian ${m1} KDE (live)'
+alias '^debian-([0-9.]+)-amd64-netinst'   'Debian ${m1} (net install)'
+alias '^archlinux-([0-9.]+)'              'Arch Linux (${m1})'
+alias '^Fedora-KDE.*Live-([0-9]+)'        'Fedora ${m1} KDE'
+alias '^kali-linux-([0-9.]+[a-z]?)-live'  'Kali Linux ${m1} (live)'
+alias '[Gg]parted'                        'GParted (partition editor)'
+alias 'memtest'                           'Memtest86+ (RAM test)'
+
+
+# --- by volume label (survives renaming the file) -------------------------
+label '^Pop_OS ([0-9.]+)'                 'Pop!_OS ${m1}'
+
+
+# --- hidden ---------------------------------------------------------------
+# hide '^test-'

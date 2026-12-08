@@ -1,0 +1,304 @@
+# Switchover design
+
+This is the plan for the whole project. The **Status** table below says what's
+built. Everything not marked as built is the target, not current behavior.
+
+## Status
+
+| Part | State |
+|---|---|
+| GRUB menu + ISO library + `aliases.txt` + preview tool | Built; structural tests only, **needs boot testing** |
+| Migration tool (`swmigrate`): scanner, copier, bundles, browsers, settings, Wi-Fi, fonts, apps, Steam | Built and tested against simulated Windows drives |
+| Picker UI (local web page) | Built; browser-tested headless |
+| Dual-boot check (boot menu + clock) | Built and tested; the fix runs `pkexec` + `update-grub`, **needs testing on hardware** |
+| Windows "Get ready" helper | Built, **not run yet** (no Windows in CI) |
+| Stick builder `build/make-stick.sh` | Built, **not run yet** |
+| Switchover's own live system | Not built. For now, put a stock Kubuntu ISO in the ISO folder and run `Run-Switchover.sh` from it |
+| Calamares installer with our look and migration step | Not built. For now, Kubuntu's own installer does the installing |
+
+## Goal
+
+A USB stick that gets someone from Windows to Linux without losing their stuff:
+
+1. Boot it on a PC that has Windows.
+2. Pick what to bring: files, browser data, Wi-Fi and settings, and a list of
+   their programs matched to Linux versions or alternatives.
+3. Install Linux next to Windows, in place of Windows, or onto another drive,
+   with the boot menu set up automatically.
+
+The same stick is also a multi-ISO boot stick. Drop Linux ISOs into a folder
+and name them with a plain text file.
+
+## Decisions so far
+
+| Topic | Decision |
+|---|---|
+| Boot menu | Our own GRUB build and menu (not Ventoy) |
+| ISOs on the stick | Linux ISOs and single-file EFI tools. **No Windows ISOs.** |
+| ISO names | `aliases.txt` rules, evaluated by GRUB at boot (no regeneration step) |
+| Secure Boot | Microsoft-signed shim, plus our GRUB signed with the project key. One-time key enroll per PC. |
+| Linux that gets installed | KDE Plasma on a Kubuntu LTS base, rebranded (for now: stock Kubuntu) |
+| Installer | Calamares with our own branding and custom modules (for now: Kubuntu's installer) |
+| Migration tool | Python 3 standard library only, so it runs on any stock live or installed system |
+| Picker UI | A local web page served on 127.0.0.1, so it needs no GUI toolkit |
+| Install modes | Dual boot, Replace Windows, Old drive → new disk/PC |
+| Second internal drive | Ask the user every time |
+| What migrates | Personal files, browser data, Wi-Fi + settings, app list → Linux apps. The user picks in a UI. |
+| Look | Our own style. Familiar step-by-step flow, no Windows visuals. |
+| License | GPL-3.0-or-later |
+
+## The stick
+
+```
+USB stick (GPT)
+├── Partition 1: exFAT, label SWITCHOVER (most of the stick)
+│   ├── ISO/                      drop Linux ISOs here; subfolders = submenus
+│   ├── aliases.txt               friendly names for ISOs
+│   ├── Preview menu.bat          check aliases.txt from Windows
+│   └── switchover/
+│       ├── grub/                 grub.cfg, iso-library.cfg, boot-recipes.cfg
+│       ├── live/                 Switchover's live system (vmlinuz, initrd, filesystem.squashfs)
+│       ├── tools/                preview_aliases.py, Windows helper
+│       └── handoff/              data exported by the Windows helper (created at runtime)
+└── Partition 2: FAT32 EFI system partition (~64 MB)
+    └── EFI/BOOT/
+        ├── BOOTX64.EFI           shim (Microsoft-signed, from Ubuntu)
+        ├── grubx64.efi           our GRUB, signed with the project key
+        ├── mmx64.efi             MokManager
+        └── ENROLL_THIS_KEY.cer   project public key
+```
+
+The data partition comes first and is exFAT for three reasons. Windows shows
+it as a normal drive, so ISOs can be dragged in. It allows files over 4 GB,
+which many desktop ISOs are. And GRUB can read it.
+
+Boot flow: firmware → shim → (first time on a PC: MokManager, enroll key) →
+our `grubx64.efi` → its built-in stub config finds the data partition →
+`switchover/grub/grub.cfg` → menu.
+
+## ISO library
+
+- `iso-library.cfg` lists `*.iso`/`*.ISO` in `/ISO`. Folders become submenus,
+  filled in when they're opened.
+- For each item it resets some variables and `source`s `aliases.txt`, which is
+  plain GRUB script calling `alias`, `label`, `folder` and `hide`. These use
+  GRUB's `regexp`, so `( )` captures land in `${m1}` to `${m3}`.
+- `label` rules open the ISO only when a label rule is actually reached.
+- Booting tries the ISO's own `/boot/grub/loopback.cfg` first. It then falls
+  back to built-in recipes (casper, Debian live, archiso, Fedora live,
+  single-file EFI tools), then a readable error message.
+- `preview_aliases.py` reimplements the same logic in Python, so rules can be
+  checked on Windows without rebooting. **Any change to one must be made to
+  the other.** Tests cover the Python side.
+
+## Switchover live system
+
+- Rebranded Kubuntu LTS live system (casper) in `/switchover/live`.
+- The boot menu passes `switchover.mode=migrate|fresh|try`. `migrate` and
+  `fresh` start the installer automatically; `try` goes to the desktop.
+
+## Migration
+
+### How it's built
+
+```
+swmigrate/
+  regf.py        read-only parser for registry hive files (SOFTWARE, SYSTEM, NTUSER.DAT)
+  windows.py     scan a mounted Windows drive -> Inventory (model.py)
+  browsers.py    find profiles on Windows; install them on Linux; bookmarks -> HTML
+  steam.py       Steam libraries and games (VDF parser)
+  apps.py        installed programs -> data/app-map.json -> report + install-apps.sh
+  wifi.py        netsh XML exports -> nmcli
+  linuxenv.py    XDG folders, KDE/GNOME settings
+  migrate.py     the copier, home/bundle targets, bundles as a source
+  disks.py       lsblk + udisksctl: list, unlock BitLocker, mount read-only
+  bootcheck.py   dual-boot menu and clock check/fix
+  webui.py + ui/ the picker (token-protected local web server)
+  cli.py         the same things from a terminal
+```
+
+**Three ways to run it, one engine:**
+- **migrate:** Windows drive → this Linux account (dual boot, old drive → new PC)
+- **export:** Windows drive → bundle folder (before replacing Windows)
+- **import:** bundle → this Linux account
+
+A bundle is a folder with `switchover-bundle.json` (the inventory with
+relative paths) plus the copied files. Importing it runs exactly the same
+code as a direct migration. Paths in a bundle can't point outside it.
+
+**The copier's rules:**
+- It never writes to the source.
+- It never overwrites anything: a different file with the same name gets
+  `(from Windows)` added to its name.
+- A file already there with the same size and timestamp is skipped, which
+  makes reruns resume.
+- Each file is copied to a short hidden `.switchover-….part` file and renamed
+  when it's complete.
+- Names longer than Linux's 255-byte limit are shortened, keeping the
+  extension and adding a short hash. NTFS allows 255 *characters*, and CJK
+  names can exceed 255 bytes. The same name is chosen on every run.
+- If a file sits where a folder needs to go, the folder is created as
+  `name (from Windows)` instead.
+- A damaged registry hive skips only the settings it holds. Files are
+  unaffected.
+- Names from a bundle (fonts, Steam folders, browser profiles) must be plain
+  names, never paths, so a bundle from someone else can't write outside its
+  folders.
+- Symlinks and junctions are never followed.
+- Junk is skipped: `desktop.ini`, `Thumbs.db`, `.lnk` shortcuts, `~$` Office
+  lock files.
+- OneDrive online-only placeholders (no data on disk) are reported, not
+  copied.
+
+**The picker UI** listens on 127.0.0.1 only. API calls need a random token
+(passed in the URL fragment, so it's never sent to a server) and a matching
+`Host` header. "Open folder" only works inside the home folder, the source or
+the destination.
+
+### Phase 1: "Get ready" inside Windows (optional, recommended)
+
+`Get ready (run in Windows).bat` runs `switchover/tools/Get-ReadyToSwitch.ps1`
+as administrator. It explains each step and asks before doing it:
+
+- **BitLocker:** show the recovery key (optionally save it to the stick, with
+  a warning) and offer to pause protection until Windows next starts, so a
+  changed boot menu doesn't trigger a recovery prompt.
+- **Fast Startup:** turn it off so the Windows partition is cleanly closed.
+- **Wi-Fi:** `netsh wlan export profile key=clear` into
+  `switchover/handoff/wifi`. The keys are plain text on the stick until
+  Switchover imports them; the UI offers to delete them afterwards.
+- **Dual boot:** set `RealTimeIsUniversal` so the clock agrees with Linux, show
+  free space, and offer to open Disk Management to shrink Windows. Linux
+  can't resize a BitLocker volume, so that has to happen in Windows.
+- **Browser passwords and OneDrive:** explain how to export Chrome/Edge/Brave
+  passwords (they're locked to Windows with DPAPI) and how to make
+  online-only OneDrive files local.
+
+### Phase 2: on Linux
+
+- **Find Windows:** `lsblk` lists NTFS and BitLocker partitions.
+  `udisksctl` unlocks BitLocker with the recovery key (written to a 0600 temp
+  file that's deleted right away) and mounts read-only. No root needed.
+  Hibernated volumes are still readable read-only; the user is warned.
+- **Scan:** read SOFTWARE, SYSTEM and each NTUSER.DAT with our own hive
+  parser (`regf.py`), follow "User Shell Folders" redirection (OneDrive or
+  other drives), measure each category, find browsers, fonts and Steam
+  games, and classify installed programs.
+- **Picker UI:** one Windows account at a time (run again for others). Tick
+  categories with sizes, choose individual browser profiles, Wi-Fi networks,
+  Steam games and the apps for the install script, then choose a
+  destination. It checks free space before starting.
+
+| Category | What happens |
+|---|---|
+| Personal files | Desktop, Documents, Downloads, Music, Pictures and Videos go to the user's XDG folders (translated names are respected). The OneDrive folder goes to `~/OneDrive`, minus any folders already copied under their own category. |
+| Browser data | Firefox: the whole profile goes to the snap or native profile folder, is registered in `profiles.ini`/`installs.ini` as the default, and the original ini files are backed up once. Chromium family: Bookmarks, History, Favicons, Top Sites and Shortcuts go into that browser's Linux profile folder (only if that profile doesn't exist yet), and bookmarks are also saved as an HTML file any browser can import. |
+| Settings | Wallpaper is copied to `Pictures/Wallpapers` and applied, along with dark/light mode, time zone and keyboard layouts. KDE uses `plasma-apply-*`/`kwriteconfig`; GNOME uses `gsettings`. |
+| Fonts | Per-user fonts go to `~/.local/share/fonts/From Windows`, then `fc-cache`. Windows' own fonts are never copied. |
+| Wi-Fi | `nmcli connection add` for each WPA/WPA2/WPA3-personal or open network. Enterprise and WEP networks are listed as manual. |
+| Apps | `Your Windows apps.html` plus `install-apps.sh` (apt + Flathub), from `data/app-map.json`. |
+| Steam | Games and their manifests go to `~/SteamLibrary-from-Windows/steamapps`, to add in Steam under Settings > Storage. |
+
+## Install modes
+
+**Today**, Kubuntu's own installer does the installing (it has "install
+alongside Windows" and manual partitioning for a second drive), and
+Switchover moves the data:
+
+| Mode | Steps |
+|---|---|
+| Dual boot | Install alongside Windows → boot Linux → Switchover **migrate** → **boot check** (shows Windows in GRUB through a drop-in in `/etc/default/grub.d`, installs os-prober if missing, runs `update-grub`, fixes the clock) |
+| Replace Windows | Live session → Switchover **export** to another USB drive → install over Windows → Switchover **import** |
+| Old drive → new PC | Attach the drive → Switchover **migrate** |
+
+**The goal** is to do this inside our own installer (Calamares):
+
+### Dual boot
+
+- Linux goes into space freed by shrinking Windows (only if the volume is
+  clean and not hibernated) or onto another drive. If there's a second drive,
+  **the user is asked every time** where Linux and the boot files go:
+  - Linux + its own new EFI partition on the second drive (Windows' drive untouched)
+  - Linux on the second drive, boot files in Windows' existing EFI partition
+  - Linux next to Windows, boot files on the second drive
+- The installed system uses Kubuntu's own signed shim + GRUB, so it needs no
+  key enrollment. The UEFI boot order is set with `efibootmgr`.
+
+### Replace Windows
+
+- Requires confirming there's a backup.
+- In place: shrink Windows → install Linux in the free space → copy chosen data
+  → remove the Windows partitions and boot entry → grow the Linux partition.
+- Needs free space ≥ chosen data + ~25 GB. Otherwise data is staged on
+  another drive first, as the bundle does today.
+
+## Secure Boot
+
+- The stick uses Ubuntu's Microsoft-signed shim and MokManager. Our
+  `grubx64.efi` is built with `grub-mkimage`, with the stub config embedded
+  (`-c`), an SBAT section (`--sbat`), and every module `grub.cfg` loads listed
+  on the command line. Under Secure Boot GRUB won't load modules from any
+  file, not even a memdisk, so `grub-mkstandalone` isn't an option. It's then
+  signed with the project key using `sbsign`.
+- On the first boot on a PC, shim can't verify our GRUB, so MokManager opens.
+  The user picks "Enroll key from disk" → `ENROLL_THIS_KEY.cer` → reboot. This
+  happens once per PC.
+- **The private signing key is never committed.** It lives offline or as a CI
+  secret. Forks use their own key.
+- Kubuntu ISOs in the library boot under Secure Boot: their kernels are
+  Canonical-signed, and Ubuntu's shim trusts that key.
+- The live system's kernel (when it exists) is Canonical-signed too.
+- ISO library under Secure Boot: Ubuntu-family kernels boot. Other distros
+  and unsigned tools show a message asking to turn Secure Boot off for that
+  boot. A "trust this ISO" hash-enroll helper may come later.
+- shim and GRUB builds will need updating over time as SBAT revocations land.
+
+## Branding and trademarks
+
+- Our own name and visual style. "Windows" is a Microsoft trademark and
+  appears only to describe what the tool migrates from. No Microsoft logos,
+  fonts or setup screens are imitated.
+- Ubuntu and Kubuntu are Canonical trademarks. Canonical's IP policy requires
+  removing their branding from a modified image, so the live system ships
+  rebranded and credits them in the notices.
+- Distro names in `aliases.txt` are just text patterns.
+
+## Roadmap
+
+| # | Milestone |
+|---|---|
+| M0 | GRUB menu, ISO library, `aliases.txt`, preview tool, tests: **done** |
+| M1 | Stick builder: **written**. Still to do: a QEMU + OVMF test harness (Secure Boot on/off) and a distro boot test matrix |
+| M2 | Rebranded live system that autostarts Switchover: **next** |
+| M3 | Migration engine with CLI: **done** |
+| M4 | Picker UI: **done**. Calamares branding and a migration step inside the installer: to do |
+| M5 | Install modes via Kubuntu's installer + Switchover's migrate/export/import + boot check: **done**. Our own partitioning and bootloader placement: to do |
+| M6 | Phase 1 Windows helper: **written**, needs testing on Windows |
+| M7 | App map: **first version**. Translations, more app entries, polish: to do |
+| M8 | Real-hardware testing: BitLocker unlock via udisks, Fast Startup volumes, snap Firefox, KDE settings |
+
+## Known risks / open questions
+
+- **Nothing has run on real hardware yet.** Likely rough spots:
+  - udisks' BitLocker support (needs udisks 2.10+)
+  - mounting hibernated NTFS volumes
+  - Firefox as a snap claiming the copied profile
+  - KDE applying keyboard settings without a re-login
+- Firefox refuses a profile from a newer version. The live session's Firefox
+  is usually current, but an old Kubuntu ISO might not be.
+- Chromium-family passwords and cookies can't be decrypted outside Windows.
+  Users must export passwords to CSV in Windows.
+- Registry transaction logs aren't replayed, so a hive from an unclean
+  shutdown may miss the newest changes. The Fast Startup warning covers the
+  common case.
+
+- Other distros' initramfs may lack exFAT support and fail to find their ISO.
+  This needs a test matrix.
+- GRUB wildcard expansion and kernel command lines struggle with spaces in
+  paths (the preview tool warns).
+- GRUB's regex is POSIX leftmost-longest while the preview uses Python, so
+  captures can differ for patterns containing `|`.
+- Menu order follows the folder's on-disk order (usually copy order), not
+  alphabetical.
+- Many Windows 11 PCs have device encryption (BitLocker) on by default.
+- MokManager screens vary between firmware vendors.

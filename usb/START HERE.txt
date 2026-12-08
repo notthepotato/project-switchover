@@ -1,0 +1,72 @@
+SWITCHOVER: move your stuff from Windows to Linux
+==================================================
+
+Switchover brings your files, browser bookmarks/history/passwords, Wi-Fi
+networks, wallpaper, dark mode, time zone, keyboard layout, fonts and Steam
+games from Windows to Linux. It also lists your Windows apps with their Linux
+versions and makes a script to install them. It never changes your Windows
+drive.
+
+Put a Kubuntu ISO (kubuntu.org) in the ISO folder first.
+
+
+STEP 1 - IN WINDOWS (recommended)
+---------------------------------
+Double-click "Get ready (run in Windows).bat". It asks before each step:
+  - shows your BitLocker recovery key, if the drive is encrypted
+  - turns off Fast Startup, so Linux can read the drive properly
+  - exports your Wi-Fi networks and passwords to this stick
+  - for dual boot: fixes the clock and helps make room
+Then choose Restart (not Shut down) and start the PC from this stick.
+
+
+STEP 2 - PICK HOW YOU'RE SWITCHING
+----------------------------------
+A) KEEP WINDOWS TOO (dual boot)
+   1. Boot the stick, pick Kubuntu and start the installer. When it asks
+      about the disk, choose the option to install alongside Windows. (To put
+      Linux, or just its boot files, on a second drive, choose manual
+      partitioning and pick that drive.)
+   2. Start your new Linux, plug in this stick, open it in the file manager
+      and run Run-Switchover.sh (right-click > Open With > Konsole).
+   3. Pick the Windows drive, tick what to bring, choose
+      "Into this Linux account".
+   4. On the first screen, Switchover checks the boot menu and the clock and
+      offers to fix them.
+
+B) REPLACE WINDOWS
+   1. Boot the stick, pick Kubuntu, and use it without installing for now.
+   2. Plug in a second USB drive or external disk with enough space.
+   3. Run Run-Switchover.sh from this stick, pick the Windows drive, tick what
+      to bring, choose "Save a bundle" and pick a folder on that drive.
+   4. Check the bundle folder, then install Kubuntu over Windows.
+   5. In your new Linux, run Switchover again and open the bundle folder.
+
+C) OLD WINDOWS DRIVE -> NEW LINUX PC
+   Connect the old drive (inside the PC or with a USB adapter), run
+   Run-Switchover.sh on the Linux PC, pick the drive, and choose
+   "Into this Linux account".
+
+You can stop at any time and run it again: files that were already copied are
+skipped, and nothing on your Linux side is ever overwritten. If a file with the
+same name is already there, Windows' copy is saved as "name (from Windows)".
+
+
+THE ISO FOLDER
+--------------
+Drop Linux ISOs into the ISO folder and they show up in this stick's boot
+menu. Give them friendly names in aliases.txt. On Windows, double-click
+"Preview menu.bat" to check it (needs Python).
+
+
+GOOD TO KNOW
+------------
+- Chrome/Edge/Brave saved passwords: export them in the browser on Windows
+  (the Get Ready helper shows how), import the file on Linux, then delete it.
+- OneDrive "online-only" files aren't on the PC, so they can't be copied.
+  They're still at onedrive.com.
+- The Switchover report, the app list and install-apps.sh end up in
+  Documents/Switchover.
+- Wi-Fi passwords exported by the helper are plain text on this stick until
+  Switchover imports them. Tick "delete afterwards", or delete
+  switchover/handoff/wifi yourself.

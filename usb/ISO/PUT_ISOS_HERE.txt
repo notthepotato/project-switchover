@@ -1,0 +1,7 @@
+Drop Linux .iso files into this folder.
+
+- Folders you make in here show up as submenus in the boot menu.
+- Give ISOs friendlier names with aliases.txt at the root of the stick.
+- Use .iso or .ISO as the extension.
+- No spaces in file or folder names (use - or _ instead), and don't start
+  a name with -
