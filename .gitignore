@@ -4,3 +4,8 @@ __pycache__/
 # signing keys never go in here
 *.key
 *.crt
+# made by setup/build.sh
+setup/payload/
+setup/bin/
+setup/obj/
+setup/out/

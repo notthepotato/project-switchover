@@ -7,7 +7,8 @@ games from Windows to Linux. It also lists your Windows apps with their Linux
 versions and makes a script to install them. It never changes your Windows
 drive.
 
-Put a Kubuntu ISO (kubuntu.org) in the ISO folder first.
+Made this stick with Switchover-Setup.exe? Then Kubuntu is on it, and if you
+let it get Windows ready, step 1 is done too: go to step 2.
 
 
 STEP 1 - IN WINDOWS (recommended)
@@ -57,7 +58,8 @@ same name is already there, Windows' copy is saved as "name (from Windows)".
 THE ISO FOLDER
 --------------
 Drop Linux ISOs into the ISO folder and they show up in this stick's boot
-menu. Give them friendly names in aliases.txt. On Windows, double-click
+menu if Secure Boot is off. With Secure Boot on, add Ubuntu, Kubuntu and
+similar ISOs with Switchover-Setup.exe instead, and keep what's on the stick. Give them friendly names in aliases.txt. On Windows, double-click
 "Preview menu.bat" to check it (needs Python).
 
 

@@ -31,7 +31,7 @@ TOOL_ENTRIES = [
     "Install Linux (no migration)",
     "Try Linux without installing",
 ]
-SEPARATOR = "================ Your ISOs ================"
+NO_ISOS = "No Linux on this stick yet: how to add it"
 RULE_ARGS = {"alias": 2, "label": 2, "folder": 2, "hide": 1}
 CAPTURE_VARS = ("m1", "m2", "m3")
 SKIP_DIRS = {"System Volume Information"}
@@ -537,15 +537,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         out: List[str] = []
         hidden: List[str] = []
         print(f"Stick: {stick}\n")
-        for entry in TOOL_ENTRIES:
-            print(f"  {entry}")
+        if os.path.isfile(os.path.join(stick, "switchover", "live", "vmlinuz")):
+            for entry in TOOL_ENTRIES:
+                print(f"  {entry}")
         if os.path.isdir(iso_dir):
             items = list_dir(iso_dir, rules, notes, args.iso_dir, args.labels)
-            print(f"  {SEPARATOR}")
             render(items, 0, out, hidden, args.iso_dir)
-            print("\n".join(out) if out else "  (no ISOs yet)")
         else:
-            print(f"  (no {args.iso_dir} folder on this stick)")
+            notes.append(f"there's no {args.iso_dir} folder on this stick")
+        print("\n".join(out) if out else f"  {NO_ISOS}")
         print("  Tools  >")
         if hidden:
             print("\nHidden:")

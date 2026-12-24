@@ -256,8 +256,8 @@ class MatchesGrubConfig(unittest.TestCase):
         with open(os.path.join(REPO, "usb", "switchover", "grub", "grub.cfg"), encoding="utf-8") as f:
             self.cfg = f.read()
 
-    def test_tool_entries_and_separator(self):
-        for title in pa.TOOL_ENTRIES + [pa.SEPARATOR]:
+    def test_entries(self):
+        for title in pa.TOOL_ENTRIES + [pa.NO_ISOS]:
             self.assertIn(f'menuentry "{title}"', self.cfg)
 
     def test_no_title_starts_with_dash(self):
@@ -272,7 +272,7 @@ class CommandLine(unittest.TestCase):
         with redirect_stdout(buf):
             code = pa.main([os.path.join(REPO, "usb")])
         self.assertEqual(code, 0, buf.getvalue())
-        self.assertIn("Switch from Windows to Linux", buf.getvalue())
+        self.assertIn(pa.NO_ISOS, buf.getvalue())
         self.assertIn("looks good", buf.getvalue())
 
     def test_main_returns_1_on_errors(self):

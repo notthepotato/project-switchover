@@ -12,7 +12,7 @@ browsers and settings on Linux.
 
 1. [What you need](#1-what-you-need)
 2. [Get Switchover](#2-get-switchover)
-3. [Set up the USB stick](#3-set-up-the-usb-stick) ([quick setup](#option-a-quick-setup-recommended-for-now) or [Switchover stick](#option-b-build-a-switchover-stick))
+3. [Make the USB stick](#3-make-the-usb-stick)
 4. [Prepare Windows](#4-prepare-windows)
 5. [Start the PC from USB](#5-start-the-pc-from-usb)
 6. [Run Switchover](#6-run-switchover)
@@ -28,129 +28,61 @@ browsers and settings on Linux.
 
 - **A PC running Windows 10 or 11.** It must be 64-bit with UEFI firmware,
   which covers almost every PC from the last decade.
-- **A USB stick, 8 GB or larger**, for Kubuntu. It gets erased.
-- **A second USB drive** for Switchover's files. If you're replacing
-  Windows, it also needs enough free space for everything you're bringing.
-  A USB hard drive or SSD works best.
-- **Kubuntu 26.04 LTS.** Download the ISO from
-  [kubuntu.org/download](https://kubuntu.org/download/).
-- **A tool to write the ISO to the stick:** [Rufus](https://rufus.ie) on
-  Windows, or KDE ISO Image Writer or [balenaEtcher](https://etcher.balena.io).
+- **A USB stick, 8 GB or larger.** It gets erased.
+- **An internet connection** to download Kubuntu (5 GB), or a Kubuntu ISO you
+  already have.
+- **A second USB drive**, only if you're replacing Windows. It needs enough
+  free space for everything you're bringing. A USB hard drive or SSD works best.
 - **Your BitLocker recovery key**, if your Windows drive is encrypted. It's
-  at [aka.ms/myrecoverykey](https://aka.ms/myrecoverykey), and the Windows
-  helper in step 4 also shows it.
+  at [aka.ms/myrecoverykey](https://aka.ms/myrecoverykey), and
+  Switchover Setup also shows it.
 
 Switchover needs Python 3 and nothing else. Kubuntu already includes it.
 
 ## 2. Get Switchover
 
-Download it from
-[github.com/notthepotato/project-switchover](https://github.com/notthepotato/project-switchover):
-click **Code**, then **Download ZIP**, and unzip it. Or clone it:
+Download
+[Switchover-Setup.exe](https://github.com/notthepotato/project-switchover/releases/latest/download/Switchover-Setup.exe)
+on your Windows PC. It's one file, with nothing to install.
 
-```sh
-git clone https://github.com/notthepotato/project-switchover.git
-```
+When you open it, Windows may say "Windows protected your PC", because the file
+isn't signed. Click **More info**, then **Run anyway**. Then choose **Yes** when
+Windows asks to let it make changes.
 
-The `usb` folder is everything that goes on a stick. The other folders are
-for building the Switchover stick (`build`, `esp`) and for development
-(`tests`, `docs`).
+## 3. Make the USB stick
 
-## 3. Set up the USB stick
+![Switchover Setup's first page](setup/start.png)
 
-There are two ways:
+1. **Start:** say how you're switching.
+2. **USB stick:** plug it in and pick it. Everything on it will be erased. If it
+   already is a Switchover stick, you can keep what's on it.
+3. **Linux:** let it download Kubuntu, or choose an ISO file.
+4. **This PC:** what to change in Windows; see [step 4](#4-prepare-windows).
+5. **Check:** everything it's going to do. Nothing has changed until you press
+   **Erase and start**.
 
-| | Option A: quick setup | Option B: Switchover stick |
-|---|---|---|
-| What you get | A normal Kubuntu USB, plus a drive with Switchover's files | One stick with Switchover's boot menu, your own folder of ISOs, and the migration tool |
-| You need | Any Windows or Linux PC | A Linux PC (a Kubuntu live session works) |
-| Tested | Uses standard tools | Booted in an emulated PC, with and without Secure Boot. **Not yet on real hardware** |
+It downloads Kubuntu straight onto the stick, compares it with Ubuntu's
+checksum, and reads it back from the stick to catch bad and fake ones. If
+something goes wrong with the stick, it stops before changing anything in Windows.
 
-### Option A: Quick setup (recommended for now)
+**More ISOs:** run it again, pick the stick, keep what's on it and choose another
+ISO. You can also copy ISOs into the stick's `ISO` folder yourself, but then they
+only show up on PCs with Secure Boot off. Avoid spaces in their names, and don't
+start a name with `-`. To give them other names in the menu, edit `aliases.txt` on
+the stick; `Preview menu.bat` checks it (needs Python). The Secure Boot menu
+doesn't use `aliases.txt`.
 
-1. **Make the Kubuntu USB.** In Rufus, pick the stick under *Device*, click
-   **SELECT** and choose the Kubuntu ISO, then click **START**. If Rufus asks
-   how to write the image, pick the option it recommends. This erases the
-   stick.
-2. **Copy Switchover to the second drive.** Copy everything *inside* the
-   `usb` folder to the top level of the second drive. Afterwards the drive
-   should contain `START HERE.txt`, `Run-Switchover.sh`,
-   `Get ready (run in Windows).bat` and a `switchover` folder.
-
-### Option B: Build a Switchover stick
-
-This erases the stick you give it. It refuses anything that isn't a
-removable USB drive, and it won't touch the disk you're running from.
-
-1. **On a Linux PC, install the tools:**
-
-   ```sh
-   sudo apt update
-   sudo apt install gdisk exfatprogs dosfstools grub-efi-amd64-bin \
-                    grub-efi-amd64-signed shim-signed sbsigntool openssl binutils
-   ```
-
-   If apt can't find a package, run `sudo add-apt-repository universe` and
-   try again.
-
-2. **Find the stick's name.** Plug it in and run:
-
-   ```sh
-   lsblk -o NAME,SIZE,MODEL,TRAN
-   ```
-
-   Look for the drive whose `TRAN` is `usb` and whose size matches, for
-   example `sdb`. Use the whole drive (`/dev/sdb`), not a partition
-   (`/dev/sdb1`).
-
-3. **Build it.** From the project folder:
-
-   ```sh
-   sudo ./build/make-stick.sh /dev/sdX --dry-run   # shows what it will do
-   sudo ./build/make-stick.sh /dev/sdX             # does it; asks you to type the name
-   ```
-
-4. **Look after the signing key.** The first run creates a Secure Boot
-   signing key in `~/.switchover-keys`:
-   - Back that folder up somewhere private, and never commit it or share it.
-   - Building later sticks with the same key means PCs that already trust it
-     won't ask again.
-   - In a live session the key disappears when you restart, so copy it off
-     before then.
-
-5. **Add ISOs.** Copy the Kubuntu ISO, and any other Linux ISOs, into the
-   stick's `ISO` folder from Windows or Linux. Avoid spaces in their names,
-   and don't start a name with `-`.
-
-6. **Name them (optional).** Edit `aliases.txt` on the stick; instructions are
-   at the top of the file. To check your rules, double-click
-   `Preview menu.bat` on Windows (needs Python), or run
-   `python3 switchover/tools/preview_aliases.py /path/to/stick`.
-
-**First boot on each PC with Secure Boot on:** the PC doesn't trust your key
-yet, so you enroll it once:
-
-1. A box says "Verification failed: (0x1A) Security Violation". That's
-   expected: press **Enter** for OK. Then a blue "Shim UEFI key management"
-   screen appears. Press any key within 10 seconds, or it gives up and you
-   start over.
-2. Choose **Enroll key from disk**, pick the **SW-EFI** volume, then
-   **ENROLL_THIS_KEY.cer**.
-3. Choose **Continue**, then **Yes**, then **Reboot**.
-
-From then on, that PC starts the stick normally. With Secure Boot off, there's
-nothing to enroll.
+**On Linux instead:** the script `build/make-stick.sh` makes the same stick; see
+the [README](../README.md#making-a-stick-on-linux). **Sticks made with version 0.2.0**
+need to be made again: Kubuntu can't start from them.
 
 ## 4. Prepare Windows
 
-Recommended for every kind of switch. In Windows, open the drive with
-Switchover on it and double-click **`Get ready (run in Windows).bat`**. Choose
-**Yes** when Windows asks to let it make changes.
+Recommended for every kind of switch. Switchover Setup does this on its **This PC**
+page. The same steps are on the stick as **`Get ready (run in Windows).bat`**,
+which asks before each one, for a PC where you didn't run Setup.
 
-If Windows shows "Windows protected your PC" (common for files downloaded
-from the internet), click **More info**, then **Run anyway**.
-
-It goes through these steps and asks before each one:
+The steps:
 
 | Step | What it does | How to undo it |
 |---|---|---|
@@ -158,38 +90,35 @@ It goes through these steps and asks before each one:
 | Fast Startup | Turns it off. With it on, Windows never fully shuts down, so Linux can only read the drive and may miss recent changes. | Control Panel > Power Options > *Choose what the power buttons do* > *Turn on fast startup* |
 | Wi-Fi | Exports your saved Wi-Fi networks and passwords to `switchover\handoff\wifi` on the stick. **The passwords are plain text until Switchover imports them.** | Delete that folder |
 | Dual boot: clock | Makes Windows keep the PC's clock the way Linux does, so the time doesn't jump by hours when you switch between them | In an admin Command Prompt: `reg delete "HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation" /v RealTimeIsUniversal /f` |
-| Dual boot: space | Shows free space (Linux needs about 40 GB or more) and can open Disk Management so you can shrink Windows | — |
+| Dual boot: space | Makes Windows' drive smaller to leave room for Linux (40 GB or more is good). An encrypted drive can only be made smaller this way, not by the Linux installer. The .bat opens Disk Management instead. | In Disk Management: right-click the Windows drive > *Extend Volume* |
 | Passwords and OneDrive | Explains how to export Chrome, Edge and Brave passwords to a file, and how to make "online-only" OneDrive files available on the PC | Delete the password file once you've imported it |
 
 When it's done, choose **Restart**, not Shut down.
 
 ## 5. Start the PC from USB
 
-Plug in the Kubuntu stick (or the Switchover stick), then either:
+Plug in the stick, then either:
 
-- **From Windows:** go to Settings > System > Recovery (on Windows 10:
+- **From Windows:** click **Restart to the stick** on Setup's last page, or go to Settings > System > Recovery (on Windows 10:
   Settings > Update & Security > Recovery). Under *Advanced startup*, click
   **Restart now**, then choose **Use a device** and pick the USB stick. You
   can also hold **Shift** while clicking Restart.
 - **While the PC starts:** press its boot menu key, often **F12**, **F11**,
   **F10**, **F8** or **Esc**. Many PCs show the key briefly on screen.
 
-If the stick isn't listed, check the PC's firmware settings: USB booting may
-be turned off, or Secure Boot may need to be off (with the Switchover stick,
-enroll the key as in [step 3](#option-b-build-a-switchover-stick) instead).
+If the stick isn't listed, check the PC's firmware settings: USB booting may be
+turned off. Secure Boot can stay on.
 
-**Which menu entry to pick:**
-- **Kubuntu stick:** choose the first entry to start Kubuntu.
-- **Switchover stick:** choose your Kubuntu ISO under **Your ISOs**. The top
-  three entries are for Switchover's own system, which isn't built yet; they
-  only show a message.
+**Which menu entry to pick:** Kubuntu, with its version. If the screen stays black
+or garbled, use **(safe graphics)**. The menu looks a bit different with Secure
+Boot off: every ISO in the `ISO` folder is listed, and picking Kubuntu opens its
+own menu.
 
 ## 6. Run Switchover
 
 In Kubuntu, either the live session or an installed system:
 
-1. Plug in the drive with Switchover and open it in **Dolphin**, the file
-   manager.
+1. Open the **SWITCHOVER** drive in **Dolphin**, the file manager.
 2. Right-click an empty spot in the folder, choose **Open Terminal Here**, and
    run:
 
@@ -260,9 +189,11 @@ and `--dry-run` shows the plan without copying anything.
 
 1. **Prepare Windows** ([step 4](#4-prepare-windows)). Answer **yes** to
    keeping Windows, and make room for Linux if you can.
-2. **Install Kubuntu.** Boot the Kubuntu stick and start the installer. When
+2. **Install Kubuntu.** Start the PC from the stick and start the installer. When
    it asks about the disk:
-   - Choose the option to install **alongside Windows**.
+   - If Setup made room for Linux: choose **Replace a partition** and click the
+     free space, *not* one of Windows' partitions.
+   - Otherwise choose the option to install **alongside Windows**.
    - To use a second drive, choose **manual partitioning**. There you can
      also choose which drive gets the boot loader.
    - **Double-check you didn't pick "Erase disk"**: that deletes Windows.
@@ -280,9 +211,8 @@ and `--dry-run` shows the plan without copying anything.
 ### B. Replace Windows
 
 1. **Prepare Windows** ([step 4](#4-prepare-windows)).
-2. **Boot the Kubuntu stick** and use Kubuntu without installing it.
-3. **Plug in the drive with Switchover**, and a drive with enough free space
-   for the bundle. That can be the same drive.
+2. **Start the PC from the stick** and use Kubuntu without installing it.
+3. **Plug in the second USB drive**, with enough free space for the bundle.
 4. **Save a bundle.** Run Switchover, pick the Windows drive and what to
    bring, choose **Save a bundle**, and give it a new folder on that drive,
    for example `/media/kubuntu/MyDrive/switchover-bundle`. ("Into this Linux
@@ -406,15 +336,19 @@ meantime, Windows' copy is saved next to yours as `name (from Windows)`.
   have run.
 
 **The Switchover stick**
-- *Blue "Security Violation" or key management screen:* enroll the key; see
-  [step 3](#option-b-build-a-switchover-stick).
+- *"Security Violation", or a blue key management screen:* the PC is set to refuse
+  Linux. Look in its firmware settings for "Allow Microsoft 3rd Party UEFI CA" (or
+  similar) and turn it on, or turn Secure Boot off.
+- *"Could not find the ISO":* the stick was made with version 0.2.0 or formatted
+  as exFAT. Make it again.
 - *"The kernel in this ISO was rejected":* with Secure Boot on, only
   Ubuntu-family ISOs start from the menu. Turn Secure Boot off for other
   distributions.
 - *"Switchover can't boot this ISO":* please
   [open an issue](https://github.com/notthepotato/project-switchover/issues)
   with the ISO's file name.
-- *An ISO is missing from the menu:* it must end in `.iso` or `.ISO`, with no
+- *An ISO is missing from the menu:* with Secure Boot on, add it with Switchover
+  Setup. Otherwise it must end in `.iso` or `.ISO`, with no
   spaces in its name and not starting with `-`. `Preview menu.bat` shows what
   the menu will list.
 

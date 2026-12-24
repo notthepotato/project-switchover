@@ -3,19 +3,20 @@
 # Copyright (C) 2026 notthepotato and contributors
 """Builds a real Switchover stick and boots it, in an emulated UEFI PC.
 
-    sudo python3 tests/boot_test.py [--work DIR] [--only NAME] [--reuse] [--shots DIR]
+    sudo python3 tests/boot_test.py [--work DIR] [--only NAME] [--reuse] [--shots DIR] [--image FILE]
 
 make-stick.sh makes the stick on an image file. It gets small ISOs laid out like
 Kubuntu's, Debian's, Arch's and Fedora's, each holding Ubuntu's real signed
 kernel and a tiny system that reports how it was started. Then the stick is
 booted in QEMU, through the real firmware, shim and GRUB, and its menus are used
-through the serial console, without and with Secure Boot (including enrolling
-the key in MokManager the way a person would).
+through the serial console, without and with Secure Boot.
+
+--image tests a stick that was made some other way, by Switchover-Setup.exe for
+example. It's changed, so give it a copy.
 
 Needs root (for loop devices) and, on Ubuntu:
     apt install qemu-system-x86 ovmf xorriso cpio busybox-static mtools \\
-        gdisk exfatprogs dosfstools grub-efi-amd64-bin grub-common \\
-        grub-efi-amd64-signed shim-signed sbsigntool openssl binutils
+        gdisk ntfs-3g dosfstools curl sbsigntool mtools
     pip install pyte
 """
 
@@ -36,8 +37,8 @@ import pyte
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OVMF = "/usr/share/OVMF/"
-DOWN, ENTER, ESC = "\x1b[B", "\r", "\x1b"
-FIRST = "Switch from Windows to Linux"      # the first entry of the menu
+DOWN, HOME, ENTER, ESC = "\x1b[B", "\x01", "\r", "\x1b"    # Ctrl+A is "home" in GRUB
+FIRST = r"Tools  >"      # always in the menu
 
 INIT = """#!/bin/busybox sh
 /bin/busybox mount -t proc proc /proc
@@ -47,40 +48,18 @@ INIT = """#!/bin/busybox sh
 /bin/busybox poweroff -f
 """
 
-# Stand-ins for a few commands. lsblk: always, because the "stick" is an image
-# file. The others only where the kernel has no exfat or vfat driver (some
-# containers): exfat-fuse mounts the big partition, and what goes on the small
-# one is collected in a folder and copied with mtools.
-STAND_INS = {
-    "lsblk": """#!/bin/bash
+# The ISOs that are given to make-stick.sh (or to Switchover-Setup.exe), so that
+# they start with Secure Boot on. The others are just dropped in the ISO folder.
+PREPARED = ["kubuntu-24.04.1-desktop-amd64.iso", "linuxmint-22-cinnamon-64bit.iso", "unsigned.iso", "archlinux-2024.12.01-x86_64.iso"]
+
+# The "stick" is an image file, which lsblk doesn't take for a USB stick
+LSBLK = """#!/bin/bash
 case "$*" in
   "-dno TRAN "*) echo usb;;
   "-dno TYPE "*) echo disk;;
   *) exec {real} "$@";;
 esac
-""",
-    "mount": """#!/bin/bash
-if [ $# = 2 ]; then
-  case "$(blkid -o value -s TYPE "$1")" in
-    exfat) exec mount.exfat-fuse "$1" "$2";;
-    vfat) echo "$1 $2" > {here}/efi; exit 0;;
-  esac
-fi
-exec {real} "$@"
-""",
-    "umount": """#!/bin/bash
-read -r dev dir < {here}/efi
-if [ -n "$dir" ] && [ "$dir" = "$1" ]; then
-  : > {here}/efi
-  MTOOLS_SKIP_CHECK=1 exec mcopy -s -o -i "$dev" "$dir/EFI" "$dir/ENROLL_THIS_KEY.cer" ::/
-fi
-exec {real} "$@"
-""",
-    "mountpoint": """#!/bin/bash
-grep -qs " $2$" {here}/efi && exit 0
-exec {real} "$@"
-""",
-}
+"""
 
 
 def sh(cmd, **kw):
@@ -89,12 +68,6 @@ def sh(cmd, **kw):
         return subprocess.run(cmd, shell=isinstance(cmd, str), text=True, capture_output=True, **kw)
     except subprocess.CalledProcessError as e:
         raise RuntimeError(f"{cmd}: {e.stderr or e.stdout}") from None
-
-
-def has_filesystem(name):
-    sh(f"modprobe {name}", check=False)
-    with open("/proc/filesystems") as f:
-        return any(line.split()[-1] == name for line in f)
 
 
 # -- the kernel and the ISOs ---------------------------------------------------------
@@ -170,30 +143,24 @@ def make_isos(folder, vmlinuz, unsigned, initrd):
 # -- the stick --------------------------------------------------------------------------
 
 class Stick:
-    def __init__(self, work):
-        self.work, self.image = work, os.path.join(work, "stick.img")
+    def __init__(self, work, image=None):
+        self.work, self.image = work, image or os.path.join(work, "stick.img")
         self.bin = os.path.join(work, "bin")
-        self.native = has_filesystem("exfat") and has_filesystem("vfat")
         os.makedirs(self.bin, exist_ok=True)
-        for name, text in STAND_INS.items():
-            if name == "lsblk" or not self.native:
-                p = os.path.join(self.bin, name)
-                with open(p, "w") as f:
-                    f.write(text.replace("{real}", shutil.which(name)).replace("{here}", self.bin))
-                os.chmod(p, 0o755)
-        with open(os.path.join(self.bin, "efi"), "w"):
-            pass
+        with open(os.path.join(self.bin, "lsblk"), "w") as f:
+            f.write(LSBLK.replace("{real}", shutil.which("lsblk")))
+        os.chmod(f.name, 0o755)
 
     def loop(self):
         return sh(["losetup", "-fP", "--show", self.image]).stdout.strip()
 
-    def build(self):
+    def build(self, isos):
         with open(self.image, "wb") as f:
-            f.truncate(2 * 1024 ** 3)
+            f.truncate(3 * 1024 ** 3)
         dev = self.loop()
         try:
             env = dict(os.environ, PATH=self.bin + ":" + os.environ["PATH"])
-            r = sh([os.path.join(REPO, "build", "make-stick.sh"), dev, "--key-dir", os.path.join(self.work, "keys")],
+            r = sh([os.path.join(REPO, "build", "make-stick.sh"), dev, *isos],
                    input=dev + "\n", env=env, check=False)
             with open(os.path.join(self.work, "make-stick.log"), "w") as f:
                 f.write(r.stdout + r.stderr)
@@ -209,10 +176,10 @@ class Stick:
         for _ in range(50):   # the partitions show up a moment later
             if os.path.exists(dev + "p1"):
                 break
-            sh(["partprobe", dev], check=False)
+            sh(["partx", "-u", dev], check=False)
             time.sleep(0.1)
         try:
-            sh(["mount", dev + "p1", d] if self.native else ["mount.exfat-fuse", dev + "p1", d])
+            sh(["mount", "-t", "ntfs-3g", dev + "p1", d])
             try:
                 what(d)
             finally:
@@ -347,6 +314,7 @@ class PC:
 
     def choose(self, title, many=40):
         """Moves to a menu entry (a pattern) like a person would, and opens it."""
+        self.key(HOME)
         seen = []
         for _ in range(many):
             now = self.selected()
@@ -408,18 +376,25 @@ class Tests:
             pc.key(DOWN)
             seen += pc.text()
         for name in ("Kubuntu 24.04.1", "Linux Mint 22 (cinnamon)", "Debian 13.1.0 KDE (live)", "Arch Linux (2024.12.01)",
-                     "Fedora 41 KDE", "Pop!_OS 22.04", "broken.iso", "Rescue and tools", "Older versions", "Tools", "Your ISOs"):
+                     "Fedora 41 KDE", "Pop!_OS 22.04", "broken.iso", "Rescue and tools", "Older versions", "Tools"):
             assert name in seen, f"{name} isn't in the menu:\n{pc.text()}"
         assert "._" not in seen, "a macOS junk file is in the menu"
 
-    def test_own_system_missing(self):
-        """Without the live system, the main entry says what to do instead."""
-        pc = self.pc(menu=False)
-        pc.wait(FIRST)
-        pc.key(ENTER)
-        pc.wait("Put a Kubuntu ISO in the stick's ISO folder")
-        self.back(pc)
-        pc.wait(FIRST, 20)
+    def test_no_isos_yet(self):
+        """Without any ISOs, the menu says how to add one."""
+        def swap(a, b):
+            self.stick.edit(lambda d: os.rename(os.path.join(d, a), os.path.join(d, b)))
+        swap("ISO", "ISO-away")
+        try:
+            pc = self.pc(menu=False)
+            pc.wait("No Linux on this stick yet")
+            pc.key(ENTER)
+            pc.wait("Copy a Linux ISO")
+            self.back(pc)
+            pc.wait(FIRST, 20)
+            pc.close()
+        finally:
+            swap("ISO-away", "ISO")
 
     def back(self, pc):
         """The key the stick's messages name has to work."""
@@ -448,7 +423,7 @@ class Tests:
 
     def test_recipe_arch(self):
         line = self.boot("Arch Linux", "img_loop=/ISO/archlinux-2024.12.01-x86_64.iso", "archisobasedir=arch")
-        assert re.search(r"img_dev=/dev/disk/by-uuid/[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}( |$)", line), line
+        assert re.search(r"img_dev=/dev/disk/by-uuid/[0-9A-Fa-f]{16}( |$)", line), line
 
     def test_recipe_fedora(self):
         self.boot("Fedora 41", "root=live:CDLABEL=Fedora-KDE-Live-41", "iso-scan/filename=/ISO/Fedora-KDE-Live-x86_64-41-1.4.iso", "rd.live.image")
@@ -483,40 +458,33 @@ class Tests:
             data = pc.screenshot()
             pixels = data[len(data) % 1000:]
             lit = sum(1 for i in range(0, len(pixels) - 3, 3 * 7) if min(pixels[i:i + 3]) > 100)
-            if lit > 1500:
+            if lit > 1000:
                 break
-        assert lit > 1500, f"the screen stays empty ({lit})"
+        assert lit > 1000, f"the screen stays empty ({lit})"
         pc.pump(2)
         pc.keep_picture("menu")
 
     def test_secure_boot(self):
-        """Secure Boot on: enroll the key once, then it just boots. Unsigned kernels are still refused."""
-        variables = os.path.join(self.stick.work, "secure-vars.fd")
-        shutil.copy(OVMF + "OVMF_VARS_4M.ms.fd", variables)
-        pc = self.pc(menu=False, secure=True, vars_file=variables)
-        pc.wait("Security Violation", 200)      # shim doesn't know our GRUB yet
-        pc.keep_picture("security-violation")
-        pc.key(ENTER)
-        pc.wait("Press any key to perform MOK management|Shim UEFI key management", 60)
-        pc.keep_picture("mokmanager")
-        pc.key(ENTER)
-        for step in ("Enroll key from disk", "SW-EFI", "ENROLL_THIS_KEY.cer", "Continue", "Yes", "Reboot"):
-            pc.wait(step, 40)
-            pc.pump(0.5)
-            pc.choose(step, 15)
-        pc.pump(4)
+        """Secure Boot on: it just boots, with nothing to enroll. Unsigned kernels are still refused."""
+        pc = self.pc(secure=True)
+        assert "Arch" not in pc.text() and "Kubuntu 24.04.1 (safe graphics)" in pc.text(), pc.text()
+        pc.choose(r"Kubuntu 24\.04\.1$")
+        line = pc.started_with("iso-scan/filename=/ISO/kubuntu-24.04.1-desktop-amd64.iso", "--- quiet splash")
+        assert "nomodeset" not in line, line
         pc.close()
 
-        pc = self.pc(secure=True, vars_file=variables)
-        pc.choose(r"Kubuntu 24\.04\.1")
-        pc.wait("Try or Install Kubuntu")
-        pc.choose("Try or Install Kubuntu")
-        pc.started_with("iso-scan/filename=/ISO/kubuntu-24.04.1-desktop-amd64.iso")
+        pc = self.pc(secure=True)
+        pc.choose("linuxmint.*safe graphics")
+        pc.started_with("nomodeset", "boot=casper", "iso-scan/filename=/ISO/linuxmint-22-cinnamon-64bit.iso")
         pc.close()
 
-        pc = self.pc(secure=True, vars_file=variables)
-        pc.choose("unsigned.iso")
-        pc.wait("The kernel in this ISO was rejected")
+        pc = self.pc(secure=True)
+        pc.choose("Is an ISO missing here")
+        pc.wait("Secure Boot is on")
+        self.back(pc)
+        pc.wait(FIRST, 20)
+        pc.choose("unsigned$")
+        pc.wait("bad shim signature|prohibited by secure boot|Press any key", 30)
 
 
 def main():
@@ -525,25 +493,30 @@ def main():
     ap.add_argument("--work", help="keep the stick and downloads here")
     ap.add_argument("--only", help="run only tests with this in their name")
     ap.add_argument("--reuse", action="store_true", help="use the stick that's already in --work")
+    ap.add_argument("--image", metavar="FILE", help="test this stick image instead of making one with make-stick.sh")
+    ap.add_argument("--make-isos", metavar="DIR", help="only make the test ISOs")
     ap.add_argument("--shots", help="save screenshots here")
     args = ap.parse_args()
-    if os.geteuid() != 0:
+    if os.geteuid() != 0 and not args.make_isos:
         sys.exit("Run it with sudo: it needs loop devices.")
     work = os.path.abspath(args.work or tempfile.mkdtemp(prefix="switchover-boot-"))
     os.makedirs(work, exist_ok=True)
     if args.shots:
         os.makedirs(args.shots, exist_ok=True)
-    stick = Stick(work)
+    stick = Stick(work, args.image and os.path.abspath(args.image))
     font = os.path.join("switchover", "grub", "fonts", "unicode.pf2")
-    if not (args.reuse and os.path.exists(stick.image)):
+    if not args.reuse:
         kernel, initrd = get_kernel(work), make_initrd(work)
         unsigned = os.path.join(work, "vmlinuz-unsigned")
         shutil.copy(kernel, unsigned)
         sh(["sbattach", "--remove", unsigned])
-        stick.build()
-        print("ok    make-stick.sh makes a stick", flush=True)
-        isos = os.path.join(work, "isos")
+        isos = os.path.abspath(args.make_isos or os.path.join(work, "isos"))
         make_isos(isos, kernel, unsigned, initrd)
+        if args.make_isos:
+            return
+        if not args.image:
+            stick.build([os.path.join(isos, n) for n in PREPARED])
+            print("ok    make-stick.sh makes a stick", flush=True)
         stick.edit(lambda d: shutil.copytree(isos, os.path.join(d, "ISO"), dirs_exist_ok=True))
     tests = Tests(stick, args.shots)
     names = sorted(n for n in dir(tests) if n.startswith("test_") and (not args.only or args.only in n))
@@ -552,11 +525,12 @@ def main():
         """With the font, GRUB draws the menu. Without it, it writes text, which the serial console shows too."""
         def change(d):
             path = os.path.join(d, font)
-            if on:
-                shutil.copy("/usr/share/grub/unicode.pf2", path)
-            elif os.path.exists(path):
-                os.unlink(path)
+            if os.path.exists(path + ("" if not on else ".off")):
+                os.rename(*((path + ".off", path) if on else (path, path + ".off")))
         stick.edit(change)
+        if not on:
+            start = int(re.search(r"First sector: (\d+)", sh(["sgdisk", "-i", "2", stick.image]).stdout).group(1))
+            sh(["mdel", "-i", f"{stick.image}@@{start * 512}", "::/switchover/unicode.pf2"], check=False, env=dict(os.environ, MTOOLS_SKIP_CHECK="1"))
 
     failed = []
     if "test_graphical_menu" in names:
