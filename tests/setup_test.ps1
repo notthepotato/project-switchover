@@ -23,7 +23,7 @@ function Setup([string]$Log, [int]$Expect, [string[]]$Options) {
 # Pictures of the window, to look at
 $p = Start-Process $Exe -ArgumentList '--pictures', "`"$Out\pictures`"" -PassThru
 if (-not $p.WaitForExit(60000)) { $p.Kill(); throw 'taking pictures hangs' }
-Check 'a picture of every page' (@(Get-ChildItem "$Out\pictures\*.png").Count -eq 6)
+Check 'a picture of every page' (@(Get-ChildItem "$Out\pictures\*.png").Count -eq 7)
 
 $vhd = "$Out\stick.vhd"
 "create vdisk file=`"$vhd`" maximum=4096 type=expandable`r`nselect vdisk file=`"$vhd`"`r`nattach vdisk" | diskpart | Out-Host
@@ -42,9 +42,38 @@ Setup 'refuse-system.log' 1 @('--any-disk', '--disk', $system) | Out-Null
 Setup 'refuse-not-usb.log' 1 @('--disk', $n) | Out-Null
 Check 'the old file is still there' (Test-Path "$($old.DriveLetter):\old.txt")
 
+# Plans that can't work are refused before anything is erased
+$small = "$Isos\kubuntu-24.04.1-desktop-amd64.iso"
+Copy-Item $small "$($old.DriveLetter):\mine.iso"
+$log = Setup 'iso-on-stick.log' 1 @('--any-disk', '--disk', $n, '--iso', "`"$($old.DriveLetter):\mine.iso`"")
+Check 'it says the ISO would be erased' ($log -match 'on the drive that would be erased')
+$big = "$Out\big.iso"
+Copy-Item $small $big
+$f = [IO.File]::Open($big, 'Open'); $f.SetLength(3500MB); $f.Close()
+$log = Setup 'too-small.log' 1 @('--any-disk', '--disk', $n, '--iso', "`"$big`"")
+Check 'it says the stick is too small' ($log -match 'too small')
+Check 'both files are still there' ((Test-Path "$($old.DriveLetter):\old.txt") -and (Test-Path "$($old.DriveLetter):\mine.iso"))
+
 $key = 'HKLM:\SYSTEM\CurrentControlSet\Control'
 Set-ItemProperty "$key\Session Manager\Power" -Name HiberbootEnabled -Value 1
 $before = (Get-Partition -DriveLetter C).Size
+
+# The stick is pulled out while the ISO is being copied: Windows must stay as it is
+$f = [IO.File]::Open($big, 'Open'); $f.SetLength(2500MB); $f.Close()
+$pulled = "$Out\pulled.log"
+$p = Start-Process $Exe -PassThru -ArgumentList '--log', "`"$pulled`"", '--any-disk', '--disk', $n, '--iso', "`"$big`"", '--fast-startup-off', '--room', '1'
+for ($i = 0; $i -lt 1200 -and -not $p.HasExited -and -not ((Test-Path $pulled) -and (Get-Content -Raw $pulled) -match 'Copying big'); $i++) { Start-Sleep -Milliseconds 50 }
+"select vdisk file=`"$vhd`"`r`ndetach vdisk" | diskpart | Out-Host
+if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'it hangs without the stick' }
+$log = Get-Content -Raw $pulled
+Write-Host $log
+Check 'it fails without the stick' ($p.ExitCode -eq 1 -and $log -match 'failed:')
+Check 'Fast Startup is still on' ((Get-ItemProperty "$key\Session Manager\Power").HiberbootEnabled -eq 1)
+Check 'drive C: is as big as before' ($before -eq (Get-Partition -DriveLetter C).Size)
+Remove-Item $big
+"select vdisk file=`"$vhd`"`r`nattach vdisk" | diskpart | Out-Host
+$n = @(Get-Disk | Where-Object FriendlyName -like '*Virtual Disk*' | Where-Object Size -eq 4GB)[0].Number
+
 $log = Setup 'make.log' 0 @('--any-disk', '--disk', $n, '--iso', "`"$Isos\kubuntu-24.04.1-desktop-amd64.iso`"", '--fast-startup-off', '--clock', '--room', '1')
 Check 'Fast Startup is off' ((Get-ItemProperty "$key\Session Manager\Power").HiberbootEnabled -eq 0)
 Check 'the clock is set' ((Get-ItemProperty "$key\TimeZoneInformation").RealTimeIsUniversal -eq 1)
@@ -72,6 +101,12 @@ Check 'it says Arch needs Secure Boot off' ($log -match 'only starts with Secure
 Check 'what was on it is still there' ((Test-Path "$stick\my file.txt") -and (Get-Content -Raw "$stick\aliases.txt") -match '# mine')
 Check 'missing files are back' (Test-Path "$stick\START HERE.txt")
 Check 'four ISOs' (@(Get-ChildItem "$stick\ISO\*.iso").Count -eq 4)
+
+# More room than there is
+$before = (Get-Partition -DriveLetter C).Size
+$log = Setup 'no-room.log' 3 @('--any-disk', '--disk', $n, '--keep', '--room', '90000')
+Check 'it says how much there is' ($log -match 'can only give up \d+ GB')
+Check 'drive C: keeps its size' ($before -eq (Get-Partition -DriveLetter C).Size)
 
 # Something on the stick is open
 $open = [IO.File]::Open("$stick\my file.txt", 'Open', 'Read', 'None')

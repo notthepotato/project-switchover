@@ -124,9 +124,21 @@ namespace Switchover
             }
         }
 
+        /// <summary>The biggest piece of Windows' disk that no partition uses, in GB.</summary>
+        public static int UnusedSpace()
+        {
+            using (var p = WindowsPartition(SystemDrive[0]))
+            using (var q = new ManagementObjectSearcher(@"root\Microsoft\Windows\Storage", "SELECT * FROM MSFT_Disk WHERE Number=" + p["DiskNumber"]))
+            using (var d = q.Get().Cast<ManagementObject>().First())
+                return (int)(Convert.ToInt64(d["LargestFreeExtent"]) / GB);
+        }
+
         public static void MakeRoom(int gb, char? drive = null)
         {
             char letter = drive ?? SystemDrive[0];
+            // Making the stick can take an hour, and the drive may have filled up since
+            int room = RoomForLinux(letter);
+            if (room < gb) throw new IOException("drive " + letter + ": can only give up " + room + " GB now. Its size wasn't changed.");
             using (var p = WindowsPartition(letter))
             using (var a = p.GetMethodParameters("Resize"))
             {
@@ -135,7 +147,13 @@ namespace Switchover
                 using (var r = p.InvokeMethod("Resize", a, null))
                 {
                     uint code = Convert.ToUInt32(r["ReturnValue"]);
-                    if (code != 0) throw new IOException("Windows couldn't make its drive smaller (error " + code + "). Nothing was changed. The Linux installer can also do it.");
+                    if (code != 0)
+                    {
+                        long now;
+                        using (var after = WindowsPartition(letter)) now = Convert.ToInt64(after["Size"]);
+                        throw new IOException("Windows couldn't make its drive smaller (error " + code + "). "
+                            + (now == Convert.ToInt64(p["Size"]) ? "Its size wasn't changed." : "It's now " + Text.Size(now) + "."));
+                    }
                 }
             }
         }
