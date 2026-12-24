@@ -8,8 +8,9 @@ hours; most of that is waiting. The [setup guide](SETUP.md) has the details.
 
 ## Before
 
-- [ ] Copy anything you can't lose to another drive or the cloud. Then unplug
-      that drive.
+- [ ] Back up the whole Windows drive to another drive with a disk imaging
+      program. Copying only your files saves the files, but not Windows. Then
+      unplug that drive.
 - [ ] If Windows' drive is encrypted, have the recovery key on paper or your
       phone. Setup shows it; it's also at
       [aka.ms/myrecoverykey](https://aka.ms/myrecoverykey).
@@ -21,7 +22,10 @@ hours; most of that is waiting. The [setup guide](SETUP.md) has the details.
       At "Windows protected your PC": **More info**, **Run anyway**.
 - [ ] Choose **Keep Windows and add Linux**, your stick, and **Download Kubuntu**.
 - [ ] On **This PC**, tick **Make room for Linux now**. 60 GB is comfortable.
-- [ ] Read the **Check** page, then **Erase and start**.
+- [ ] Drive encrypted? That page also shows the recovery key. Save it somewhere
+      that isn't this PC and tick **I've saved the key**, or **Next** stays grey.
+- [ ] Read the **Check** page, tick **Erase everything on** (your stick), then
+      **Erase and start**.
 - [ ] At the end, look for notes with a **!** before you go on.
 
 ## 2. Start Kubuntu from the stick
