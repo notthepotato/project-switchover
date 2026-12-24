@@ -39,7 +39,9 @@ B) REPLACE WINDOWS
    2. Plug in a second USB drive or external disk with enough space.
    3. Run Run-Switchover.sh from this stick, pick the Windows drive, tick what
       to bring, choose "Save a bundle" and pick a folder on that drive.
-   4. Check the bundle folder, then install Kubuntu over Windows.
+   4. Wait until it has read the bundle back and says it's intact, and look at
+      what it says wasn't copied. If it says the bundle isn't safe, DON'T erase
+      Windows: use a different drive. Then install Kubuntu over Windows.
    5. In your new Linux, run Switchover again and open the bundle folder.
 
 C) OLD WINDOWS DRIVE -> NEW LINUX PC
@@ -65,6 +67,8 @@ GOOD TO KNOW
   (the Get Ready helper shows how), import the file on Linux, then delete it.
 - OneDrive "online-only" files aren't on the PC, so they can't be copied.
   They're still at onedrive.com.
+- Folders outside the usual places (C:\Projects, Saved Games...) are listed
+  under "Other folders" and go into a folder called From Windows.
 - The Switchover report, the app list and install-apps.sh end up in
   Documents/Switchover.
 - Wi-Fi passwords exported by the helper are plain text on this stick until

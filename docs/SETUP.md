@@ -64,7 +64,7 @@ There are two ways:
 |---|---|---|
 | What you get | A normal Kubuntu USB, plus a drive with Switchover's files | One stick with Switchover's boot menu, your own folder of ISOs, and the migration tool |
 | You need | Any Windows or Linux PC | A Linux PC (a Kubuntu live session works) |
-| Tested | Uses standard tools | **Not yet tested on real hardware** |
+| Tested | Uses standard tools | Booted in an emulated PC, with and without Secure Boot. **Not yet on real hardware** |
 
 ### Option A: Quick setup (recommended for now)
 
@@ -130,8 +130,10 @@ removable USB drive, and it won't touch the disk you're running from.
 **First boot on each PC with Secure Boot on:** the PC doesn't trust your key
 yet, so you enroll it once:
 
-1. A blue screen appears ("Shim UEFI key management", or "Security
-   Violation" followed by it). Press a key before its countdown ends.
+1. A box says "Verification failed: (0x1A) Security Violation". That's
+   expected: press **Enter** for OK. Then a blue "Shim UEFI key management"
+   screen appears. Press any key within 10 seconds, or it gives up and you
+   start over.
 2. Choose **Enroll key from disk**, pick the **SW-EFI** volume, then
    **ENROLL_THIS_KEY.cer**.
 3. Choose **Continue**, then **Yes**, then **Reboot**.
@@ -211,6 +213,10 @@ The page has four steps:
 2. **Whose stuff?** If Windows has several accounts, pick one. Run Switchover
    again for the others.
 3. **What should come along?** Tick what to bring, then choose:
+   - which **other folders**: anything on the drive outside the usual places
+     that looks like yours, such as `C:\Projects` or *Saved Games*. Games and
+     programs' own folders are listed but not ticked. They end up in a folder
+     called **From Windows**.
    - which browser profiles, Wi-Fi networks and Steam games
    - which apps go into the install script
    - whether to apply your settings to this desktop now
@@ -219,11 +225,15 @@ The page has four steps:
    - **Into this Linux account** copies straight into your home folder.
    - **Save a bundle** copies everything into one folder, for example on a USB
      drive, to bring back after installing Linux. Use a new or empty folder,
-     not on the Windows drive.
+     not on the Windows drive. For another Windows account of the same PC, use
+     the same folder again: each account is kept apart.
 
-   It checks there's enough space before starting.
+   It checks there's enough space before starting. **Read the red and yellow
+   notes here:** they say what will *not* be copied.
 
-Then it copies, and finishes with a summary. A ✓ means that category
+Then it copies. At the end it waits until everything is really on the drive, so
+the last step can take a while on a slow USB stick. A bundle is then read back
+and compared, file by file. It finishes with a summary. A ✓ means that category
 worked; ! means something in it didn't, with the reason. From the summary you
 can open the Switchover folder or run the app installer. Close Switchover
 with **Close Switchover**, or press Ctrl+C in the terminal.
@@ -235,6 +245,7 @@ bash Run-Switchover.sh disks                                    # find Windows d
 bash Run-Switchover.sh scan /media/you/Windows                  # see what's there
 bash Run-Switchover.sh migrate /media/you/Windows --user Alex   # into this account
 bash Run-Switchover.sh export /media/you/Windows /media/you/USB/bundle --user Alex
+bash Run-Switchover.sh check /media/you/USB/bundle              # read it back: is every file intact?
 bash Run-Switchover.sh import /media/you/USB/bundle
 bash Run-Switchover.sh bootcheck --fix                          # dual-boot menu and clock
 bash Run-Switchover.sh --help                                   # all options
@@ -277,8 +288,12 @@ and `--dry-run` shows the plan without copying anything.
    for example `/media/kubuntu/MyDrive/switchover-bundle`. ("Into this Linux
    account" is blocked here, because a live session's home folder is wiped
    when you restart.)
-5. **Check the bundle.** Open its folder: your files should be there, and
-   `reports` holds the log. If you have another backup option, use it too.
+5. **Check the bundle.** Switchover reads it back by itself and says whether
+   every file is intact. **If it says the bundle isn't safe, don't erase
+   Windows**: use a different drive. Also look at what it says wasn't copied,
+   and open a few files in the bundle's folder yourself; `reports` holds the
+   log. If you have another backup option, use it too. Then eject the drive
+   before unplugging it.
 6. **Install Kubuntu.**
    - **Unplug the bundle drive first**, so it can't be erased by mistake.
    - Install Kubuntu, choosing to erase the disk. **This deletes Windows and
@@ -311,6 +326,7 @@ Everything Switchover writes about the switch goes in **Documents/Switchover**.
 | Keyboard layouts | Take effect after you log out and back in. |
 | Fonts | In `~/.local/share/fonts/From Windows`. They show up in apps after you restart them. |
 | Steam games | Install Steam, then go to **Settings > Storage**, add a drive, and pick `~/SteamLibrary-from-Windows`. For Windows-only games, turn on Steam Play in **Settings > Compatibility**. |
+| Other folders | In **From Windows** in your home folder. What came from `C:\` itself is in its **Drive** folder. |
 | OneDrive | Files that were on the PC are in `~/OneDrive`. Online-only files weren't copied; they're still at onedrive.com. |
 | Log | `switchover-log.txt` lists everything that happened, including any file that couldn't be copied. |
 
@@ -368,8 +384,18 @@ meantime, Windows' copy is saved next to yours as `name (from Windows)`.
   and run Switchover there.
 - *"Not enough space":* bring fewer things, or pick a bigger drive.
 - *"That folder isn't empty":* give the bundle a new folder name.
+- *"That bundle is from another PC":* give this PC's bundle its own folder.
+- *"…formatted as FAT32, which can't hold files over 4 GB":* reformat the
+  drive as exFAT (this erases it), or use another one.
 
 **Something didn't come across**
+- *"OneDrive's files on this drive can't be read":* Linux has two drivers for
+  Windows drives, and the older one (`ntfs-3g`) can't open anything in OneDrive,
+  even files that are fully on the PC. Windows 11 often keeps Desktop, Documents
+  and Pictures there. Switchover switches to the newer driver by itself when it
+  can. If the drive was already open, eject it in the file manager (it's in the
+  sidebar) and click **Look again**. If that doesn't help, start Windows and
+  copy those files to a folder outside OneDrive.
 - *"Firefox is open":* close Firefox and run Switchover again. It skips
   everything already copied.
 - *"! … files had problems":* the summary and the log list each file and why.
@@ -407,6 +433,7 @@ with:
 bash usb/Run-Switchover.sh               # run the tool straight from the repo
 python3 -m unittest discover -s tests -v # the test suite
 python3 tests/isolation_check.py         # every piece on its own, in fresh processes
+sudo python3 tests/boot_test.py          # builds a stick and boots it in QEMU
 ```
 
 - The tests build a simulated Windows drive with real registry files, so they

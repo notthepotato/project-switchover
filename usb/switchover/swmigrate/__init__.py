@@ -6,4 +6,4 @@ Pure Python 3.10+ standard library, so it runs on a stock Kubuntu live
 session or installed system with nothing extra to install.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

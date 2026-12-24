@@ -4,7 +4,10 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
+import re
+import stat as stat_mod
 from typing import Callable, Iterable, Iterator, Optional, Set, Tuple
 
 from .model import Stats
@@ -18,8 +21,16 @@ SKIP_SUFFIXES = (".lnk",)      # Windows shortcuts don't work on Linux
 
 # Cloud "online-only" placeholders (OneDrive Files On-Demand) take no disk
 # space. Tiny files can legitimately take no clusters on NTFS (stored in the
-# file table), so only flag bigger ones.
+# file table), so those need a closer look.
 PLACEHOLDER_MIN_SIZE = 4096
+# Windows marks files whose contents are still in the cloud (offline, recall on
+# open, recall on data access). Linux's NTFS drivers show these attributes.
+CLOUD_ATTRIBUTES = 0x1000 | 0x40000 | 0x400000
+
+# Links Windows makes for old programs ("My Music" in Documents, and so on, in
+# any language): they lead to folders that are copied anyway.
+USUAL_LINK = re.compile(r"(^|[/\\])(Users|Documents and Settings)([/\\][^/\\]+([/\\](Music|Pictures|Videos|Documents|Desktop|Downloads|"
+                        r"Favorites|AppData|OneDrive[^/\\\\]*)([/\\].*)?)?)?[/\\]?$", re.IGNORECASE)
 
 
 def is_junk(name: str, is_dir: bool) -> bool:
@@ -31,9 +42,77 @@ def is_junk(name: str, is_dir: bool) -> bool:
     return False
 
 
-def looks_online_only(st: os.stat_result) -> bool:
+def windows_attributes(path: str) -> Optional[int]:
+    try:
+        raw = os.getxattr(path, "system.ntfs_attrib_be", follow_symlinks=False)
+    except (OSError, AttributeError):
+        return None
+    return int.from_bytes(raw, "big") if len(raw) == 4 else None
+
+
+def looks_online_only(path: str, st: os.stat_result) -> bool:
+    """Is this file only in the cloud? Copying it would give a file full of zeros."""
     blocks = getattr(st, "st_blocks", None)
-    return blocks == 0 and st.st_size >= PLACEHOLDER_MIN_SIZE
+    if blocks is None or st.st_size == 0 or blocks * 512 >= st.st_size:
+        return False  # its contents are here
+    attrs = windows_attributes(path)
+    if attrs is not None and attrs & CLOUD_ATTRIBUTES:
+        return True
+    if blocks:
+        return False
+    if st.st_size >= PLACEHOLDER_MIN_SIZE:
+        return True
+    try:
+        with open(path, "rb") as f:
+            return not any(f.read(PLACEHOLDER_MIN_SIZE))
+    except OSError:
+        return False  # copying it will report the problem
+
+
+def link_kind(path: str) -> str:
+    """What Linux shows as a symlink on a Windows drive:
+    "blocked"  a file or folder this NTFS driver can't open. With ntfs-3g that's
+               everything in OneDrive, even files that are fully on this PC.
+    "usual"    one of Windows' own compatibility links
+    "link"     a link somebody made to another place"""
+    try:
+        target = os.readlink(path)
+    except OSError:
+        return "blocked"
+    if target.lower().startswith("unsupported reparse"):
+        return "blocked"
+    full = os.path.normpath(os.path.join(os.path.dirname(path), target))
+    return "usual" if USUAL_LINK.search(target) or USUAL_LINK.search(full) else "link"
+
+
+def onedrive_blocked(windows_root: str) -> bool:
+    """Is this drive opened with a driver that can't read OneDrive's files?"""
+    users = find_ci(windows_root, "Users")
+    try:
+        profiles = [e.path for e in os.scandir(users)] if users else []
+    except OSError:
+        return False
+    for profile in profiles:
+        try:
+            names = [n for n in os.listdir(profile) if n.lower().startswith("onedrive")]
+        except OSError:
+            continue
+        for name in names:
+            top = os.path.join(profile, name)
+            if os.path.islink(top):
+                if link_kind(top) == "blocked":
+                    return True
+                continue
+            looked = 0
+            for d, folders, files in os.walk(top):
+                for n in folders + files:
+                    p = os.path.join(d, n)
+                    if os.path.islink(p) and link_kind(p) == "blocked":
+                        return True
+                looked += 1 + len(files)
+                if looked > 500:
+                    break
+    return False
 
 
 def find_ci(base: Optional[str], *parts: str) -> Optional[str]:
@@ -66,9 +145,10 @@ def walk_files(root: str, exclude: Iterable[str] = (),
                on_error: Optional[Callable[[str, OSError], None]] = None) -> Iterator[Tuple[str, str, os.stat_result, str]]:
     """Yield (abs_path, rel_path, stat, kind) for every file under root.
 
-    kind is "file", "junk" or "online". Symlinks and junctions are never
-    followed (Windows profiles are full of junction loops). Folders and files
-    that can't be opened go to on_error, so nothing is skipped silently."""
+    kind is "file", "junk", "online" (only in the cloud), "blocked" (this
+    driver can't open it) or "link". Symlinks and junctions are never followed
+    (Windows profiles are full of junction loops). Folders and files that can't
+    be opened go to on_error, so nothing is skipped silently."""
     excl: Set[str] = {os.path.normpath(e) for e in exclude}
     stack = [root]
     while stack:
@@ -85,16 +165,21 @@ def walk_files(root: str, exclude: Iterable[str] = (),
                 if os.path.normpath(p) in excl:
                     continue
                 try:
-                    if e.is_symlink():
+                    # Not e.is_symlink(): some versions of the ntfs3 driver list
+                    # junctions as plain folders, and only stat tells the truth.
+                    st = os.lstat(p)
+                    if stat_mod.S_ISLNK(st.st_mode):
+                        kind = link_kind(p)
+                        if kind != "usual" and not is_junk(e.name, False):
+                            yield p, os.path.relpath(p, root), st, kind
                         continue
-                    if e.is_dir(follow_symlinks=False):
+                    if stat_mod.S_ISDIR(st.st_mode):
                         if is_junk(e.name, True):
                             continue
                         stack.append(p)
                         continue
-                    if not e.is_file(follow_symlinks=False):
+                    if not stat_mod.S_ISREG(st.st_mode):
                         continue
-                    st = e.stat(follow_symlinks=False)
                 except OSError as err:
                     if on_error:
                         on_error(p, err)
@@ -102,7 +187,7 @@ def walk_files(root: str, exclude: Iterable[str] = (),
                 rel = os.path.relpath(p, root)
                 if is_junk(e.name, False):
                     kind = "junk"
-                elif looks_online_only(st):
+                elif looks_online_only(p, st):
                     kind = "online"
                 else:
                     kind = "file"
@@ -119,11 +204,73 @@ def tree_stats(root: Optional[str], exclude: Iterable[str] = ()) -> Stats:
         if kind == "file":
             s.files += 1
             s.bytes += st.st_size
+            s.largest = max(s.largest, st.st_size)
         elif kind == "online":
             s.online_only += 1
+        elif kind == "blocked":
+            s.blocked += 1
+        elif kind == "link":
+            s.links += 1
         else:
             s.skipped += 1
     return s
+
+
+def filesystem_type(path: str) -> str:
+    """The type of the file system path is (or will be) on, e.g. "vfat". "" if unknown."""
+    path = os.path.realpath(path)
+    best, fstype = "", ""
+    try:
+        with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as f:
+            for line in f:
+                left, _, right = line.partition(" - ")
+                fields = left.split()
+                if len(fields) < 5 or not right:
+                    continue
+                mp = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), fields[4])
+                if (path == mp or path.startswith(mp.rstrip("/") + "/")) and len(mp) >= len(best):
+                    best, fstype = mp, right.split()[0]
+    except OSError:
+        return ""
+    return fstype
+
+
+class Flusher:
+    """Makes sure what was copied is really on the drive, not just in memory.
+
+    Linux keeps gigabytes of writes in memory and trickles them out to a slow
+    USB drive long after a copy looks finished. Open this before writing: the
+    kernel only reports write errors that happened after that."""
+
+    def __init__(self, folder: str) -> None:
+        self.fd = -1
+        while folder and not os.path.isdir(folder):
+            parent = os.path.dirname(folder)
+            if parent == folder:
+                break
+            folder = parent
+        try:
+            self.fd = os.open(folder, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        except OSError:
+            pass
+
+    def flush(self) -> None:
+        """Blocks until everything is written. Raises OSError if some of it couldn't be."""
+        try:
+            syncfs = ctypes.CDLL(None, use_errno=True).syncfs
+        except (OSError, AttributeError):
+            os.sync()
+            return
+        if self.fd < 0:
+            os.sync()
+        elif syncfs(self.fd) != 0:
+            err = ctypes.get_errno()
+            raise OSError(err, os.strerror(err))
+
+    def close(self) -> None:
+        if self.fd >= 0:
+            os.close(self.fd)
+            self.fd = -1
 
 
 def plural(n: int, word: str) -> str:

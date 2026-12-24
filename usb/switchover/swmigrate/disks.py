@@ -16,6 +16,7 @@ import tempfile
 from dataclasses import asdict, dataclass
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
+from .fsutil import onedrive_blocked
 from .windows import is_windows_root
 
 Runner = Callable[[Sequence[str]], Tuple[int, str]]
@@ -102,8 +103,8 @@ def list_partitions(run: Runner = default_runner) -> List[Partition]:
     return parts
 
 
-def mount_readonly(device: str, run: Runner = default_runner) -> Tuple[Optional[str], str]:
-    code, out = run(["udisksctl", "mount", "-b", device, "-o", "ro"])
+def mount_readonly(device: str, run: Runner = default_runner, fstype: str = "") -> Tuple[Optional[str], str]:
+    code, out = run(["udisksctl", "mount", "-b", device, "-o", "ro"] + (["-t", fstype] if fstype else []))
     if code == 0:
         m = re.search(r"Mounted \S+ at (.+?)\.?$", out.strip().splitlines()[-1] if out.strip() else "")
         if m:
@@ -116,6 +117,27 @@ def mount_readonly(device: str, run: Runner = default_runner) -> Tuple[Optional[
         hint = (" Windows wasn't fully shut down. Start Windows, then choose Restart (or run the "
                 "Get Ready helper, which turns off Fast Startup), and try again.")
     return None, (out or "couldn't mount") + hint
+
+
+def open_windows(device: str, mountpoint: Optional[str] = None,
+                 run: Runner = default_runner) -> Tuple[Optional[str], str]:
+    """Mounts a partition read-only, with a driver that can read OneDrive's
+    files if there is one. Returns (folder, error)."""
+    if not mountpoint:
+        mountpoint, err = mount_readonly(device, run)
+        if not mountpoint:
+            return None, err
+    # ntfs-3g shows everything in OneDrive as a broken link. The kernel's ntfs3
+    # driver reads it. Only touch mounts that udisks made (the file manager's).
+    if mountpoint.startswith(("/media/", "/run/media/")) and onedrive_blocked(mountpoint):
+        code, _ = run(["udisksctl", "unmount", "-b", device])
+        if code != 0:
+            return mountpoint, ""  # in use; the scan explains what's missing
+        better, _ = mount_readonly(device, run, fstype="ntfs3")
+        if better:
+            return better, ""
+        return mount_readonly(device, run)
+    return mountpoint, ""
 
 
 def unlock_bitlocker(device: str, key: str, run: Runner = default_runner) -> Tuple[Optional[str], str]:
@@ -150,8 +172,8 @@ def find_windows(run: Runner = default_runner, mount: bool = True) -> List[Parti
         if p.locked:
             continue
         dev = p.unlocked_as or p.device
-        if not p.mountpoint and mount:
-            p.mountpoint, p.error = mount_readonly(dev, run)
+        if mount:
+            p.mountpoint, p.error = open_windows(dev, p.mountpoint, run)
         if p.mountpoint:
             p.windows = is_windows_root(p.mountpoint)
     return parts

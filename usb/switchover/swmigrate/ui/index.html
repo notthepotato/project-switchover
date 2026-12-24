@@ -265,12 +265,14 @@ function pickUser(name) {
   S.sel = {
     user: name,
     categories: S.env.categories.filter(c => !off.has(c) && available(c, u)),
+    other: u.other.filter(o => o.suggested).map(o => o.id),
     browsers: u.browsers.map(b => b.id),
     wifi: S.inv.wifi.filter(w => w.supported).map(w => w.name),
     steam: u.steam.map(g => g.appid),
     apps: u.apps.filter(a => installable(a)).map(a => a.name),
     apply_settings: true,
     delete_wifi_export: false,
+    check: true,
   };
   pickScreen();
 }
@@ -283,6 +285,7 @@ function installable(a) {
 function available(c, u) {
   const f = u.folders[c];
   if (f) return !!f.path && (f.stats.files > 0);
+  if (c === "other") return u.other.length > 0;
   if (c === "browsers") return u.browsers.length > 0;
   if (c === "fonts") return u.fonts.length > 0;
   if (c === "steam") return u.steam.length > 0;
@@ -297,7 +300,7 @@ function pickScreen() {
   const u = currentUser();
   const w = S.inv.windows;
   const from = S.inv.kind === "bundle" ? "From your bundle" : [w.product, w.computer_name].filter(Boolean).join(" on ");
-  const warnings = [...S.inv.warnings, ...u.notes].map(t => note("warn", t));
+  const warnings = [...S.inv.warnings, ...u.notes].map(t => note(t.includes("NOT be copied") ? "bad" : "warn", t));
   const rows = S.env.categories.map(c => catRow(c, u));
   show(1, h("h1", {}, "What should come along?"), h("p", { class: "sub" }, (from ? from + " · " : "") + "account " + u.name),
     ...warnings, ...rows,
@@ -324,10 +327,27 @@ function catRow(c, u) {
       const bits = [f.windows_path];
       if (f.stats.online_only) bits.push(f.stats.online_only + " online-only files can't come along (they're only in the cloud)");
       if (f.stats.unreadable) bits.push(f.stats.unreadable + " can't be read (no permission) and will be skipped");
-      detail = h("div", { class: "muted small" }, bits.join(" · "));
+      detail = h("div", {}, h("div", { class: "muted small" }, bits.join(" · ")),
+        f.stats.blocked ? note("bad", plural(f.stats.blocked, "file or folder") + " in OneDrive can't be opened and won't be copied. See the note at the top.") : null);
+    } else if (f.blocked) {
+      detail = note("bad", f.note);
     } else {
       detail = h("div", { class: "muted small" }, f.note || "Not found");
     }
+  } else if (c === "other") {
+    const total = () => u.other.filter(o => S.sel.other.includes(o.id)).reduce((a, o) => a + o.stats.bytes, 0);
+    const sum = h("span", {}, human(total()));
+    size = u.other.length ? sum : "";
+    detail = u.other.length ? h("div", {},
+      h("div", { class: "muted small" }, "Everything else on the drive that looks like somebody put it there. They go into a folder called From Windows."),
+      h("ul", { class: "sublist" }, ...u.other.map(o => h("li", {},
+        h("input", { type: "checkbox", checked: S.sel.other.includes(o.id),
+          onchange: e => { toggleIn(S.sel.other, o.id, e.target.checked); sum.textContent = human(total()); } }),
+        o.loose ? "Files directly in " + o.windows_path : o.windows_path,
+        h("span", { class: "muted small" }, human(o.stats.bytes) + " · " + plural(o.stats.files, "file")
+          + (o.stats.blocked ? " · " + o.stats.blocked + " can't be opened" : "")
+          + (o.stats.online_only ? " · " + o.stats.online_only + " only in the cloud" : "")))))) :
+      h("div", { class: "muted small" }, "No other folders with files in them.");
   } else if (c === "browsers") {
     detail = u.browsers.length ? h("ul", { class: "sublist" }, ...u.browsers.map(b => h("li", {},
       h("input", { type: "checkbox", checked: S.sel.browsers.includes(b.id), onchange: e => toggleIn(S.sel.browsers, b.id, e.target.checked) }),
@@ -413,7 +433,10 @@ function whereScreen() {
     h("b", {}, "Save a bundle"), h("div", { class: "muted small" },
       "Copies everything into one folder, for example on a USB drive. Use this before erasing Windows: ",
       "install Linux, then run Switchover and open the bundle."),
-    S.target.kind === "bundle" ? h("div", { class: "row", style: "margin-top:8px" }, path) : null);
+    S.target.kind === "bundle" ? h("div", { style: "margin-top:8px" }, h("div", { class: "row" }, path),
+      h("label", { class: "row small", style: "margin-top:8px" }, h("input", { type: "checkbox", checked: S.sel.check,
+        onchange: e => { S.sel.check = e.target.checked; } }),
+        "Read everything back afterwards to make sure the drive really has it (recommended before erasing Windows)")) : null);
   show(2, h("h1", {}, "Where should it go?"), homeCard, bundleCard, planBox,
     h("div", { class: "footer" }, h("button", { onclick: pickScreen }, "Back"), start));
   schedulePlan(planBox, start, 0);
@@ -430,7 +453,7 @@ function schedulePlan(box, start, delay = 400) {
       h("div", { class: "row" }, h("b", { class: "grow" }, "Total: " + human(p.total_bytes) + " · " + plural(p.total_files, "file")),
         h("span", { class: "muted" }, human(p.free_bytes) + " free there")),
       ...p.items.map(i => h("div", { class: "row small" }, h("span", { class: "grow" }, i.label), h("span", { class: "muted" }, human(i.bytes))))),
-      ...p.warnings.map(w => note("warn", w)), ...p.problems.map(w => note("bad", w)));
+      ...p.warnings.map(w => note(w.includes("NOT be copied") ? "bad" : "warn", w)), ...p.problems.map(w => note("bad", w)));
     start.disabled = !p.ok;
   }, delay);
 }
@@ -445,7 +468,8 @@ async function begin() {
 function progressScreen() {
   const bar = h("div"), step = h("b"), cur = h("div", { class: "muted small" }), counts = h("div", { class: "small" });
   const stop = h("button", { onclick: async () => { stop.disabled = true; await api("/api/cancel", {}); } }, "Stop");
-  show(3, h("h1", {}, "Copying"), h("p", { class: "sub" }, "You can keep using the computer. Stopping is safe: run it again later and it picks up where it left off."),
+  const head = h("h1", {}, "Copying");
+  show(3, head, h("p", { class: "sub" }, "You can keep using the computer. Stopping is safe: run it again later and it picks up where it left off."),
     h("div", { class: "card" }, step, h("div", { class: "bar" }, bar), cur, counts), h("div", { class: "footer" }, h("span"), stop));
   S.timer = setInterval(async () => {
     const p = await api("/api/progress");
@@ -453,38 +477,53 @@ function progressScreen() {
     bar.style.width = pct.toFixed(1) + "%";
     step.textContent = (p.step || "Starting") + " · " + pct.toFixed(0) + "%";
     cur.textContent = p.current || "";
-    counts.textContent = `${p.copied} copied · ${p.already_there} already there · ${p.renamed} kept side by side · ${p.error_count} problems`;
+    if (p.phase === "checking") {
+      head.textContent = "Checking the bundle";
+      stop.textContent = "Skip the check";
+      counts.textContent = `${p.checked} of ${plural(p.total_files, "file")} read back`;
+    } else counts.textContent = `${p.copied} copied · ${p.already_there} already there · ${p.renamed} kept side by side · ${p.error_count} problems`;
     if (["done", "failed", "cancelled"].includes(p.phase)) { clearInterval(S.timer); doneScreen(p); }
   }, 500);
 }
 
 function doneScreen(p) {
-  const title = { done: "All done", failed: "That didn't finish", cancelled: "Stopped" }[p.phase];
   const home = S.target.kind === "home";
+  const bad = p.verified === false;
+  const missing = p.error_count + p.online_only;
+  const title = bad ? "The bundle isn't safe" : { done: missing ? "Done, but look at this" : "All done", failed: "That didn't finish", cancelled: "Stopped" }[p.phase];
   const extra = h("div");
   const results = p.results.map(r => h("div", { class: "result" },
     h("span", { class: r.ok ? "ok" : "no" }, r.ok ? "✓" : "!"), h("b", {}, r.label), h("span", {}, r.message)));
   const next = home ? [
     "Passwords from Chrome or Edge: import the CSV file you exported in Windows into your browser, then delete that file.",
     "Keyboard changes show up after you log out and back in.",
+  ] : bad ? [
+    "Don't erase Windows yet. Everything is still there.",
+    "Try again onto a different drive. If you use the same one, only the damaged files are copied again.",
+  ] : p.phase !== "done" ? [
+    "Fix what's described above, then choose Try again. What's already copied is skipped.",
   ] : [
-    "Check the bundle folder, then install Linux.",
+    missing ? "Before you erase Windows, make sure you don't need the files that weren't copied." : null,
+    p.verified ? "Everything in the bundle was read back and is intact, so it's ready for installing Linux."
+      : "The bundle wasn't checked. Before erasing Windows, open a few files in it, or run: bash Run-Switchover.sh check <the bundle folder>",
+    "Eject the drive in the file manager before unplugging it.",
     "After installing, plug this drive in, run Switchover and open the bundle folder.",
     "The bundle has your Wi-Fi passwords in it if you brought them. Delete it once you've imported it.",
   ];
   show(3, h("h1", {}, title),
-    p.message ? note(p.phase === "done" ? "info" : "warn", p.message) : null,
+    p.message ? note(p.phase === "done" ? "info" : p.phase === "failed" ? "bad" : "warn", p.message) : null,
+    bad ? note("bad", "Some files came back from the drive damaged or not at all. The drive may be failing, or a fake that holds less than it says.") : null,
     results.length ? h("div", { class: "card" }, ...results) : null,
-    p.errors.length ? h("details", { class: "card" }, h("summary", {}, p.error_count + " files had problems"),
+    p.errors.length ? h("details", { class: "card" }, h("summary", {}, plural(p.error_count, "file") + " had problems"),
       h("ul", { class: "small" }, ...p.errors.slice(0, 50).map(e => h("li", {}, e)))) : null,
-    h("h2", {}, "Next"), h("ul", {}, ...next.map(t => h("li", {}, t))),
+    h("h2", {}, "Next"), h("ul", {}, ...next.filter(Boolean).map(t => h("li", {}, t))),
     h("div", { class: "row" },
       h("button", { onclick: () => api("/api/open-path", { path: p.report_dir }) }, home ? "Open the Switchover folder" : "Open the bundle's reports"),
       home && S.sel.categories.includes("apps") && p.phase === "done" ? h("button", { class: "primary", onclick: async () => {
         const r = await api("/api/run-installer", {});
         extra.replaceChildren(r.ok ? note("info", "The installer opened in a terminal window.") : note("bad", r.error));
       } }, "Install my apps") : null,
-      p.phase !== "done" ? h("button", { onclick: whereScreen }, "Try again") : null,
+      p.phase !== "done" || bad ? h("button", { onclick: whereScreen }, "Try again") : null,
       h("button", { onclick: () => api("/api/quit", {}).then(() => window.close()) }, "Close Switchover")),
     extra);
 }

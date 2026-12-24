@@ -33,10 +33,13 @@ EFI_SIZE="64M"
 
 # Every module grub.cfg loads must be built in: under Secure Boot GRUB refuses
 # to load modules from files. Keep in sync with usb/switchover/grub/grub.cfg.
-MODULES="normal configfile search search_fs_file search_fs_uuid search_label
+MODULES="memdisk tar normal configfile search search_fs_file search_fs_uuid search_label
 part_gpt part_msdos fat exfat ntfs iso9660 udf loopback regexp test true probe
 eval echo sleep linux chain efifwsetup reboot halt font all_video gfxterm
 gfxmenu png jpeg gzio minicmd ls cat help"
+# Debian's and Ubuntu's GRUB needs this one to start a signed kernel under Secure
+# Boot (it's no dependency of "linux", and without it the PC just freezes).
+if [ -f /usr/lib/grub/x86_64-efi/peimage.mod ]; then MODULES="$MODULES peimage"; fi
 
 SHIM_CANDIDATES="/usr/lib/shim/shimx64.efi.signed.latest /usr/lib/shim/shimx64.efi.signed"
 MOKMANAGER="/usr/lib/shim/mmx64.efi"
@@ -140,8 +143,13 @@ grub.switchover,1,Switchover,grub,$GRUB_VERSION,https://github.com/notthepotato
 EOF
 echo "SBAT: $GRUB_SBAT_LINE"
 
+# The stub config goes on GRUB's built-in memory disk. (Not in with -c: that's run
+# by GRUB's early parser, which knows no comments and no "if".)
+run mkdir -p "$WORK/memdisk/boot/grub"
+run cp "$STUB" "$WORK/memdisk/boot/grub/grub.cfg"
+run tar -C "$WORK/memdisk" -cf "$WORK/memdisk.tar" boot
 # shellcheck disable=SC2086
-run grub-mkimage -O x86_64-efi -p /EFI/BOOT -c "$STUB" --sbat "$WORK/sbat.csv" \
+run grub-mkimage -O x86_64-efi -p "(memdisk)/boot/grub" -m "$WORK/memdisk.tar" --sbat "$WORK/sbat.csv" \
     -o "$WORK/grubx64.unsigned.efi" $MODULES
 run sbsign --key "$KEY" --cert "$CRT" --output "$WORK/grubx64.efi" "$WORK/grubx64.unsigned.efi"
 
@@ -182,7 +190,8 @@ echo
 echo "Done. The stick is ready."
 echo
 echo "First boot on each PC with Secure Boot on:"
-echo "  1. A blue 'Shim UEFI key management' screen appears. Press a key."
+echo "  1. 'Security Violation' appears: press Enter for OK. Then a blue 'Shim UEFI"
+echo "     key management' screen: press any key within 10 seconds."
 echo "  2. Enroll key from disk > SW-EFI > ENROLL_THIS_KEY.cer > Continue > Yes."
 echo "  3. Reboot. From then on that PC boots the stick normally."
 echo

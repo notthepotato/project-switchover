@@ -1,0 +1,85 @@
+name: Test
+
+# Every push: the migration tool against pretend and real NTFS drives, the picker page in a browser,
+# the Windows helper on Windows, and a real stick booted in an emulated PC, with Secure Boot too.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  migration-tool:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install playwright pytest
+      - name: Tests, with the picker page in Chrome
+        run: |
+          python -m pytest -q -rs tests
+          python tests/isolation_check.py | tail -12
+      - name: On the oldest Python it supports
+        run: |
+          sudo apt-get update -q
+          docker run --rm -v "$PWD:/src" -w /src python:3.8-slim python -m unittest discover -s tests
+      - name: Real NTFS, with both of Linux's drivers
+        run: |
+          sudo apt-get install -y -q ntfs-3g "linux-modules-extra-$(uname -r)" > /dev/null
+          sudo modprobe ntfs3
+          sudo "$(which python)" -m pytest -q -rs tests/test_real_ntfs.py | tee /tmp/ntfs.txt
+          ! grep -q skipped /tmp/ntfs.txt
+
+  stick:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build a stick and boot it
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q qemu-system-x86 ovmf xorriso cpio busybox-static mtools gdisk exfatprogs dosfstools \
+            grub-efi-amd64-bin grub-common grub-efi-amd64-signed shim-signed sbsigntool openssl binutils shellcheck > /dev/null
+          shellcheck -S warning build/make-stick.sh usb/Run-Switchover.sh
+          sudo pip install --break-system-packages -q pyte pillow
+          sudo python3 tests/boot_test.py --shots /tmp/shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: boot-menu-pictures
+          path: /tmp/shots
+          if-no-files-found: ignore
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Get Ready helper, answering everything with Enter, then yes to dual boot
+        shell: powershell
+        run: |
+          $stick = "$env:RUNNER_TEMP\stick"
+          Copy-Item -Recurse usb $stick
+          $key = 'HKLM:\SYSTEM\CurrentControlSet\Control'
+          Set-ItemProperty "$key\Session Manager\Power" -Name HiberbootEnabled -Value 1
+          foreach ($answers in @(("`r`n" * 20), ("n`r`nn`r`ny`r`ny`r`nn`r`n" + "`r`n" * 10))) {
+            $answers | & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$stick\switchover\tools\Get-ReadyToSwitch.ps1" | Tee-Object -Variable out
+            if ($LASTEXITCODE -ne 0) { throw "the helper failed" }
+            if (-not ($out -match 'Next: choose Restart')) { throw "the helper didn't get to the end" }
+          }
+          if ((Get-ItemProperty "$key\Session Manager\Power").HiberbootEnabled -ne 0) { throw "Fast Startup is still on" }
+          if ((Get-ItemProperty "$key\TimeZoneInformation").RealTimeIsUniversal -ne 1) { throw "the clock wasn't fixed" }
+          if (-not (Test-Path "$stick\switchover\handoff\README.txt")) { throw "nothing was left on the stick" }
+      - name: Preview menu.bat
+        shell: cmd
+        run: |
+          echo x> usb\ISO\kubuntu-24.04.1-desktop-amd64.iso
+          echo.| call "usb\Preview menu.bat" > out.txt
+          type out.txt
+          findstr /C:"Kubuntu 24.04.1" out.txt
+      - run: python -m unittest discover -s tests -p "test_preview_aliases.py"

@@ -13,12 +13,13 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), "usb", "switchover")]
 
-from winfixture import make_wifi_exports, make_windows  # noqa: E402
-from swmigrate import webui  # noqa: E402
+from winfixture import make_wifi_exports, make_windows, put  # noqa: E402
+from swmigrate import migrate, webui  # noqa: E402
 from swmigrate.linuxenv import SettingsApplier  # noqa: E402
 
 try:
@@ -139,9 +140,50 @@ class PickerUI(unittest.TestCase):
             page.get_by_text("free there").wait_for()
             page.get_by_role("button", name="Start copying").click()
             page.get_by_text("All done").wait_for(timeout=30000)
+            self.assertIn("read back and is intact", page.content())
             self.shot(page, "6-bundle-done")
             browser.close()
         self.assertTrue(os.path.exists(os.path.join(bundle, "switchover-bundle.json")))
+
+    def test_problems_are_impossible_to_miss(self):
+        """OneDrive that can't be opened, folders nobody asked about, and a drive that loses files."""
+        put(self.win, "Projects/app/main.c", "int main;")
+        put(self.win, "Games/big.pak", b"g" * 5000)
+        essay = os.path.join(self.win, "Users", "Alex", "OneDrive", "Documents", "essay.docx")
+        os.unlink(essay)
+        os.symlink("unsupported reparse tag 0x9000701a", essay)
+        bundle = os.path.join(self.tmp.name, "usb")
+        real = migrate.check_bundle
+
+        def lose_a_file(root, *a):
+            os.unlink(os.path.join(root, "users", "Alex", "folders", "desktop", "todo.txt"))
+            return real(root, *a)
+        with sync_playwright() as p, mock.patch.object(migrate, "check_bundle", lose_a_file):
+            browser = p.chromium.launch(executable_path=CHROME, headless=True, args=["--no-sandbox"])
+            page = browser.new_page(viewport={"width": 1000, "height": 900})
+            page.goto(self.url)
+            page.get_by_role("button", name="Use this").click()
+            page.get_by_text("Whose stuff?").wait_for(timeout=20000)
+            page.get_by_text("Alex", exact=True).click()
+            page.get_by_text("They will NOT be copied").first.wait_for()
+            row = page.locator(".cat", has_text="Other folders")
+            self.assertTrue(row.locator("li", has_text="Projects").locator("input").is_checked())
+            self.assertFalse(row.locator("li", has_text="Games").locator("input").is_checked())
+            self.shot(page, "7-choose-problems")
+            page.get_by_role("button", name="Next").click()
+            page.get_by_text("Save a bundle").click()
+            page.locator("input[type=text]").fill(bundle)
+            page.get_by_text("free there").wait_for()
+            page.get_by_text("Not picked, so not copied").wait_for()
+            self.shot(page, "8-where-problems")
+            page.get_by_role("button", name="Start copying").click()
+            page.get_by_text("The bundle isn't safe").wait_for(timeout=30000)
+            self.assertIn("Don't erase Windows yet", page.content())
+            self.assertIn("todo.txt: missing", page.content())
+            self.shot(page, "9-done-problems")
+            page.get_by_role("button", name="Try again").click()
+            page.get_by_text("Where should it go?").wait_for()
+            browser.close()
 
     def test_api_rejects_missing_token_and_bad_host(self):
         import http.client

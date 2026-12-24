@@ -7,12 +7,12 @@ built. Everything not marked as built is the target, not current behavior.
 
 | Part | State |
 |---|---|
-| GRUB menu + ISO library + `aliases.txt` + preview tool | Built; structural tests only, **needs boot testing** |
-| Migration tool (`swmigrate`): scanner, copier, bundles, browsers, settings, Wi-Fi, fonts, apps, Steam | Built and tested against simulated Windows drives |
+| GRUB menu + ISO library + `aliases.txt` + preview tool | Built; boot-tested in QEMU with stand-in ISOs. **Real distro ISOs and real PCs: not yet** |
+| Migration tool (`swmigrate`): scanner, copier, bundles, browsers, settings, Wi-Fi, fonts, apps, Steam | Built and tested against simulated Windows drives and real NTFS images |
 | Picker UI (local web page) | Built; browser-tested headless |
 | Dual-boot check (boot menu + clock) | Built and tested; the fix runs `pkexec` + `update-grub`, **needs testing on hardware** |
-| Windows "Get ready" helper | Built, **not run yet** (no Windows in CI) |
-| Stick builder `build/make-stick.sh` | Built, **not run yet** |
+| Windows "Get ready" helper | Built; run on Windows in CI (no BitLocker or Wi-Fi there) |
+| Stick builder `build/make-stick.sh` | Built; run in CI, and the stick it makes is booted with Secure Boot on and off |
 | Switchover's own live system | Not built. For now, put a stock Kubuntu ISO in the ISO folder and run `Run-Switchover.sh` from it |
 | Calamares installer with our look and migration step | Not built. For now, Kubuntu's own installer does the installing |
 
@@ -144,7 +144,19 @@ code as a direct migration. Paths in a bundle can't point outside it.
 - Names from a bundle (fonts, Steam folders, browser profiles) must be plain
   names, never paths, so a bundle from someone else can't write outside its
   folders.
-- Symlinks and junctions are never followed.
+- Symlinks and junctions are never followed. Links people made themselves are
+  listed in the log.
+- Files the NTFS driver can't open are errors, never skipped silently. With
+  `ntfs-3g` that's everything in OneDrive: Windows marks those files with
+  reparse points the driver shows as broken links. If udisks opened the drive
+  that way, it's reopened with the kernel's `ntfs3`.
+- "Done" comes after `syncfs`, and only if it reports no error.
+- A bundle has `switchover-checksums.sha256` with the SHA-256 of what was *read
+  from Windows*. After the flush every file is read back from the drive (not
+  from memory) and compared; damaged copies are removed so a rerun replaces them.
+- Several accounts, or several runs with different categories, can go into one
+  bundle: the manifest is merged, and names the accounts that aren't finished.
+- A full, read-only or unplugged drive stops the copy with one clear message.
 - Junk is skipped: `desktop.ini`, `Thumbs.db`, `.lnk` shortcuts, `~$` Office
   lock files.
 - OneDrive online-only placeholders (no data on disk) are reported, not
@@ -192,6 +204,7 @@ as administrator. It explains each step and asks before doing it:
 | Category | What happens |
 |---|---|
 | Personal files | Desktop, Documents, Downloads, Music, Pictures and Videos go to the user's XDG folders (translated names are respected). The OneDrive folder goes to `~/OneDrive`, minus any folders already copied under their own category. |
+| Other folders | What's in `C:\Users\<name>`, in `C:\` and in Public outside every other category, if it has files in it. Windows' and drivers' folders are never shown; games, tools and programs' dot-folders are shown but not ticked. They go to `~/From Windows` (`Drive` for `C:\`). |
 | Browser data | Firefox: the whole profile goes to the snap or native profile folder, is registered in `profiles.ini`/`installs.ini` as the default, and the original ini files are backed up once. Chromium family: Bookmarks, History, Favicons, Top Sites and Shortcuts go into that browser's Linux profile folder (only if that profile doesn't exist yet), and bookmarks are also saved as an HTML file any browser can import. |
 | Settings | Wallpaper is copied to `Pictures/Wallpapers` and applied, along with dark/light mode, time zone and keyboard layouts. KDE uses `plasma-apply-*`/`kwriteconfig`; GNOME uses `gsettings`. |
 | Fonts | Per-user fonts go to `~/.local/share/fonts/From Windows`, then `fc-cache`. Windows' own fonts are never copied. |
@@ -235,9 +248,12 @@ Switchover moves the data:
 ## Secure Boot
 
 - The stick uses Ubuntu's Microsoft-signed shim and MokManager. Our
-  `grubx64.efi` is built with `grub-mkimage`, with the stub config embedded
-  (`-c`), an SBAT section (`--sbat`), and every module `grub.cfg` loads listed
-  on the command line. Under Secure Boot GRUB won't load modules from any
+  `grubx64.efi` is built with `grub-mkimage`, with the stub config on GRUB's
+  built-in memory disk (`-m`; a config baked in with `-c` goes through GRUB's
+  early parser, which knows no comments and no `if`), an SBAT section
+  (`--sbat`), and every module `grub.cfg` loads listed on the command line.
+  Debian's and Ubuntu's GRUB also needs its `peimage` module there: nothing
+  asks for it, but without it the PC freezes when a signed kernel starts. Under Secure Boot GRUB won't load modules from any
   file, not even a memdisk, so `grub-mkstandalone` isn't an option. It's then
   signed with the project key using `sbsign`.
 - On the first boot on a PC, shim can't verify our GRUB, so MokManager opens.
@@ -268,12 +284,12 @@ Switchover moves the data:
 | # | Milestone |
 |---|---|
 | M0 | GRUB menu, ISO library, `aliases.txt`, preview tool, tests: **done** |
-| M1 | Stick builder: **written**. Still to do: a QEMU + OVMF test harness (Secure Boot on/off) and a distro boot test matrix |
+| M1 | Stick builder and a QEMU + OVMF test harness (Secure Boot on/off): **done**. Still to do: a boot test matrix with real distro ISOs |
 | M2 | Rebranded live system that autostarts Switchover: **next** |
 | M3 | Migration engine with CLI: **done** |
 | M4 | Picker UI: **done**. Calamares branding and a migration step inside the installer: to do |
 | M5 | Install modes via Kubuntu's installer + Switchover's migrate/export/import + boot check: **done**. Our own partitioning and bootloader placement: to do |
-| M6 | Phase 1 Windows helper: **written**, needs testing on Windows |
+| M6 | Phase 1 Windows helper: **written** and run on Windows in CI; BitLocker and Wi-Fi need a real PC |
 | M7 | App map: **first version**. Translations, more app entries, polish: to do |
 | M8 | Real-hardware testing: BitLocker unlock via udisks, Fast Startup volumes, snap Firefox, KDE settings |
 

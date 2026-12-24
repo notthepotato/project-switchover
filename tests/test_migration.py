@@ -273,7 +273,7 @@ class Copying(Base):
 
     def test_online_only_files_skipped(self):
         real = fsutil.looks_online_only
-        with mock.patch.object(fsutil, "looks_online_only", lambda st: st.st_size == 5002 or real(st)):
+        with mock.patch.object(fsutil, "looks_online_only", lambda p, st: st.st_size == 5002 or real(p, st)):
             inv = self.scan()
             self.assertEqual(inv.user("Alex").folders["documents"].stats.online_only, 1)
             p = self.migration(inv, Selection(user="Alex", categories=["documents"])).run()
@@ -284,7 +284,12 @@ class Copying(Base):
     def test_symlinks_not_followed(self):
         inv = self.scan()
         files = [rel for _, rel, _, _ in fsutil.walk_files(inv.user("Alex").profile)]
-        self.assertFalse(any(rel.startswith("My Documents") for rel in files))
+        self.assertFalse(any(rel.startswith("My Documents") for rel in files))   # Windows' own link: not even mentioned
+        # a link somebody made themselves isn't followed either, but it is mentioned
+        os.symlink("/mnt/d/Projects", os.path.join(self.win, "Users", "Alex", "Desktop", "Projects"))
+        p = self.migration(self.scan(), Selection(user="Alex", categories=["desktop"])).run()
+        self.assertEqual((p.phase, p.links, p.error_count), ("done", 1, 0))
+        self.assertIn("weren't followed", next(r["message"] for r in p.results if r["category"] == "links"))
 
     def test_live_session_blocks_home(self):
         plan = self.migration(self.scan(), live=True).plan()
@@ -389,6 +394,295 @@ class Bundles(Base):
         m.cancel.set()
         m.run()
         self.assertTrue(any("wasn't finished" in w for w in migrate.load_bundle(b).warnings))
+
+
+class NothingLeftBehind(Base):
+    """Everything here could cost someone their files if they erased Windows afterwards."""
+
+    def block(self, rel):
+        """Makes a file or folder look like OneDrive's do with the ntfs-3g driver."""
+        path = os.path.join(self.win, *rel.split("/"))
+        if os.path.isdir(path):
+            os.rename(path, os.path.join(self.tmp, "gone-" + os.path.basename(path)))
+        elif os.path.exists(path):
+            os.unlink(path)
+        os.symlink("unsupported reparse tag 0x9000701a", path)
+
+    def test_blocked_onedrive_folder(self):
+        self.block("Users/Alex/OneDrive")
+        inv = self.scan()
+        u = inv.user("Alex")
+        self.assertTrue(any("NOT be copied" in w for w in inv.warnings))
+        for cat in ("onedrive", "documents"):   # Documents is inside OneDrive here
+            self.assertTrue(u.folders[cat].blocked, cat)
+            self.assertIsNone(u.folders[cat].path)
+            self.assertIn("NOT be copied", u.folders[cat].note)
+        self.assertFalse(u.folders["desktop"].blocked)
+        plan = self.migration(inv).plan()
+        self.assertTrue(any(w.startswith("Documents") and "NOT be copied" in w for w in plan["warnings"]))
+
+    def test_blocked_onedrive_files(self):
+        self.block("Users/Alex/OneDrive/Documents/essay.docx")
+        inv = self.scan()
+        self.assertEqual(inv.user("Alex").folders["documents"].stats.blocked, 1)
+        self.assertTrue(fsutil.onedrive_blocked(self.win))
+        m = self.migration(inv, Selection(user="Alex", categories=["documents"]))
+        self.assertTrue(any("NOT be copied" in w for w in m.plan()["warnings"]))
+        p = m.run()
+        self.assertFalse(p.results[0]["ok"])
+        self.assertTrue(any("essay.docx" in e for e in p.errors))
+        self.assertTrue(os.path.exists(os.path.join(self.home, "Documents", "School", "notes.txt")))
+
+    def test_drive_is_reopened_with_a_driver_that_reads_onedrive(self):
+        calls = []
+
+        def run(answers):
+            def r(cmd):
+                calls.append(" ".join(cmd))
+                return answers.get(cmd[1] + ("+ntfs3" if "ntfs3" in cmd else ""), (0, ""))
+            return r
+        mounted = (0, "Mounted /dev/sda3 at /media/me/Windows")
+        with mock.patch.object(disks, "onedrive_blocked", lambda p: p == "/media/me/Windows"):
+            got = disks.open_windows("/dev/sda3", None, run({"mount": mounted, "mount+ntfs3": (0, "Mounted /dev/sda3 at /media/me/Windows1")}))
+            self.assertEqual(got, ("/media/me/Windows1", ""))
+            self.assertEqual([c.split()[1] for c in calls], ["mount", "unmount", "mount"])
+            self.assertTrue(all("-o ro" in c for c in calls if c.split()[1] == "mount"))   # always read-only
+            # no ntfs3 on this Linux: back to how it was, rather than not opened at all
+            self.assertEqual(disks.open_windows("/dev/sda3", None, run({"mount": mounted, "mount+ntfs3": (1, "unknown filesystem")}))[0],
+                             "/media/me/Windows")
+            # in use: left alone
+            self.assertEqual(disks.open_windows("/dev/sda3", "/media/me/Windows", run({"unmount": (1, "busy")}))[0], "/media/me/Windows")
+        calls.clear()
+        with mock.patch.object(disks, "onedrive_blocked", lambda p: True):   # a mount from /etc/fstab: not ours to touch
+            self.assertEqual(disks.open_windows("/dev/sda3", "/mnt/windows", run({}))[0], "/mnt/windows")
+        self.assertEqual(calls, [])
+
+    def test_cloud_only_files_are_recognized(self):
+        def stat_of(size, blocks):
+            return mock.Mock(st_size=size, st_blocks=blocks)
+        zeros = put(self.tmp, "zeros.txt", b"\x00" * 200)
+        text = put(self.tmp, "text.txt", b"tiny but real")
+        look = fsutil.looks_online_only
+        self.assertFalse(look(text, stat_of(13, 0)))         # small files can live in NTFS' file table
+        self.assertTrue(look(zeros, stat_of(200, 0)))        # a small placeholder reads as zeros
+        self.assertTrue(look(text, stat_of(50000, 0)))
+        self.assertFalse(look(text, stat_of(50000, 100)))
+        self.assertFalse(look(text, stat_of(0, 0)))
+        # partly downloaded: only Windows' own attributes tell
+        with mock.patch.object(fsutil, "windows_attributes", lambda p: 0x00501620):
+            self.assertTrue(look(text, stat_of(50000, 8)))
+        with mock.patch.object(fsutil, "windows_attributes", lambda p: 0x00080420):
+            self.assertFalse(look(text, stat_of(50000, 8)))
+
+    def test_other_folders(self):
+        put(self.win, "Projects/app/main.c", "int main;")
+        put(self.win, "Users/Alex/Saved Games/slot1.sav", b"s" * 300)
+        put(self.win, "Users/Alex/.ssh/id_ed25519", "PRIVATE")
+        put(self.win, "Users/Alex/.gradle/caches/x.jar", b"j" * 50)
+        put(self.win, "Users/Alex/readme.txt", "loose")
+        put(self.win, "Games/big.pak", b"g" * 5000)
+        put(self.win, "pagefile.sys", b"p" * 100)
+        put(self.win, "Program Files/App/app.exe", b"MZ")
+        os.makedirs(os.path.join(self.win, "Empty"))
+        inv = self.scan()
+        found = {o.id: o for o in inv.user("Alex").other}
+        self.assertEqual(set(found), {"drive:Projects", "drive:Games", "profile:Saved Games", "profile:.ssh", "profile:.gradle",
+                                      "profile:Documents", "profile:*", "shared:Public"})   # (Documents: the old place, before OneDrive)
+        self.assertEqual({i for i, o in found.items() if not o.suggested}, {"drive:Games", "profile:.gradle"})
+        self.assertEqual(found["profile:*"].stats.files, 1)            # not NTUSER.DAT
+        plan = self.migration(inv, Selection(user="Alex", categories=["other"])).plan()
+        self.assertTrue(any("Not picked" in w and "C:\\Games" in w for w in plan["warnings"]))
+
+        # straight into Linux, and through a bundle: the same result
+        bundle = os.path.join(self.tmp, "b")
+        self.migration(inv, Selection(user="Alex", categories=["other"], other=list(found)),
+                       target=migrate.BundleTarget(bundle)).run()
+        home2 = os.path.join(self.tmp, "home2")
+        os.makedirs(home2)
+        self.migration(inv, Selection(user="Alex", categories=["other"], other=list(found))).run()
+        p = self.migration(migrate.load_bundle(bundle), Selection(categories=["other"]), target=migrate.HomeTarget(home2)).run()
+        self.assertEqual((p.phase, p.errors), ("done", []))
+        for home in (self.home, home2):
+            base = os.path.join(home, "From Windows")
+            for rel in ("Drive/Projects/app/main.c", "Saved Games/slot1.sav", ".ssh/id_ed25519", "Loose files/readme.txt",
+                        "Documents/old-local.txt", "Shared/Public/Documents/shared.txt", "Drive/Games/big.pak", ".gradle/caches/x.jar"):
+                self.assertTrue(os.path.isfile(os.path.join(base, rel)), rel)
+            self.assertEqual(os.stat(os.path.join(base, ".ssh", "id_ed25519")).st_mode & 0o777, 0o600)
+            self.assertFalse(os.path.exists(os.path.join(base, "Loose files", "NTUSER.DAT")))
+
+    def test_two_accounts_in_one_bundle(self):
+        bundle = migrate.BundleTarget(os.path.join(self.tmp, "b"))
+        inv = self.scan()
+        self.migration(inv, Selection(user="Alex", categories=["desktop", "wifi", "settings"]), target=bundle).run()
+        self.migration(inv, Selection(user="Sam", categories=["documents"]), target=bundle).run()
+        self.migration(inv, Selection(user="Alex", categories=["pictures"]), target=bundle).run()   # and some more for the first
+        b = migrate.load_bundle(bundle.root)
+        self.assertEqual({u.name: set(u.folders) for u in b.users}, {"Alex": {"desktop", "pictures"}, "Sam": {"documents"}})
+        self.assertEqual(b.warnings, [])
+        self.assertEqual(len(b.wifi), len(inv.wifi))
+        self.assertEqual(b.windows.timezone, "America/Los_Angeles")
+        self.assertTrue(b.user("Alex").settings.dark_mode)
+        for who, rel in (("Alex", "Desktop/todo.txt"), ("Alex", "Pictures/Trips/beach.jpg"), ("Sam", "Documents/sam.txt")):
+            home = os.path.join(self.tmp, "home-" + who)
+            os.makedirs(home, exist_ok=True)
+            self.migration(migrate.load_bundle(bundle.root), Selection(user=who, categories=["desktop", "documents", "pictures"]),
+                           target=migrate.HomeTarget(home)).run()
+            self.assertTrue(os.path.isfile(os.path.join(home, rel)), rel)
+
+    def test_unfinished_account_is_named(self):
+        bundle = migrate.BundleTarget(os.path.join(self.tmp, "b"))
+        inv = self.scan()
+        m = self.migration(inv, Selection(user="Alex", categories=["desktop"]), target=bundle)
+        m.cancel.set()
+        m.run()
+        self.migration(inv, Selection(user="Sam", categories=["documents"]), target=bundle).run()
+        self.assertIn("for Alex", migrate.load_bundle(bundle.root).warnings[0])
+        self.migration(inv, Selection(user="Alex", categories=["desktop"]), target=bundle).run()
+        self.assertEqual(migrate.load_bundle(bundle.root).warnings, [])
+
+    def test_bundle_of_another_pc_refused(self):
+        bundle = migrate.BundleTarget(os.path.join(self.tmp, "b"))
+        inv = self.scan()
+        self.migration(inv, Selection(user="Alex", categories=["desktop"]), target=bundle).run()
+        inv.windows.computer_name = "LAPTOP"
+        self.assertIn("another PC", " ".join(self.migration(inv, target=bundle).plan()["problems"]))
+
+    def test_stopped_export_can_still_be_imported(self):
+        bundle = migrate.BundleTarget(os.path.join(self.tmp, "b"))
+        m = self.migration(self.scan(), Selection(user="Alex", categories=["desktop", "pictures", "videos"]), target=bundle)
+        real = m.copier.copy_file
+
+        def stop_at_clip(src, dst, st):
+            if src.endswith("clip.mp4"):
+                m.cancel.set()
+            return real(src, dst, st)
+        m.copier.copy_file = stop_at_clip
+        self.assertEqual(m.run().phase, "cancelled")
+        self.migration(migrate.load_bundle(bundle.root), Selection(categories=["desktop", "pictures", "videos"])).run()
+        self.assertTrue(os.path.isfile(os.path.join(self.home, "Desktop", "todo.txt")))
+        self.assertTrue(os.path.isfile(os.path.join(self.home, "Pictures", "Trips", "beach.jpg")))
+
+    def export(self, cats=("desktop", "documents", "pictures"), spoil=None, **sel):
+        """Exports, with `spoil(root)` run between the copying and the check."""
+        root = os.path.join(self.tmp, "b")
+        m = self.migration(self.scan(), Selection(user="Alex", categories=list(cats), **sel), target=migrate.BundleTarget(root))
+        real = migrate.check_bundle
+
+        def check(*a):
+            if spoil:
+                spoil(root)
+            return real(*a)
+        with mock.patch.object(migrate, "check_bundle", check):
+            return m.run(), root
+
+    def test_bundle_is_read_back(self):
+        p, root = self.export()
+        self.assertTrue(p.verified)
+        self.assertGreater(p.checked, 4)
+        self.assertEqual(p.done_bytes, p.total_bytes)
+        import shutil
+        import subprocess
+        if shutil.which("sha256sum"):   # anyone can check it, without Switchover
+            r = subprocess.run(["sha256sum", "-c", "--quiet", migrate.BUNDLE_CHECKSUMS], cwd=root, capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
+
+    def test_fake_or_failing_drive_is_caught(self):
+        def spoil(root):   # what a fake 1 TB stick does: takes everything, gives back something else
+            base = os.path.join(root, "users", "Alex", "folders")
+            essay = os.path.join(base, "documents", "essay.docx")
+            st = os.stat(essay)
+            with open(essay, "r+b") as f:
+                f.seek(3000)
+                f.write(b"\x00" * 100)
+            os.utime(essay, ns=(st.st_atime_ns, st.st_mtime_ns))
+            os.unlink(os.path.join(base, "desktop", "todo.txt"))
+        p, root = self.export(cats=("desktop", "documents", "pictures", "wifi"), spoil=spoil, delete_wifi_export=True)
+        self.assertIs(p.verified, False)
+        check = next(r for r in p.results if r["category"] == "check")
+        self.assertFalse(check["ok"])
+        self.assertIn("Don't erase Windows", check["message"])
+        self.assertEqual(p.error_count, 2)
+        self.assertEqual(len(os.listdir(self.wifi_dir)), 5)      # the only good copy of the passwords is kept
+        # Running it again replaces just the damaged ones, and then it's fine.
+        p, root = self.export()
+        self.assertTrue(p.verified)
+        self.assertEqual(p.copied, 2)
+
+    def test_check_can_be_skipped(self):
+        p, _ = self.export(check=False)
+        self.assertEqual((p.phase, p.verified), ("done", None))
+
+    def test_check_command(self):
+        _, root = self.export()
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(cli.main(["check", root]), 0)
+            os.unlink(os.path.join(root, "users", "Alex", "folders", "desktop", "todo.txt"))
+            self.assertEqual(cli.main(["check", root]), 1)
+        self.assertIn("todo.txt: missing", out.getvalue())
+
+    def test_flushed_before_done(self):
+        order = []
+        real = fsutil.Flusher.flush
+
+        def flush(f):
+            order.append("flush")
+            real(f)
+        p = None
+        with mock.patch.object(fsutil.Flusher, "flush", flush), \
+                mock.patch.object(migrate, "check_bundle", lambda *a: order.append("check") or []):
+            p, _ = self.export()
+        self.assertEqual(order[:2], ["flush", "check"])
+        self.assertEqual(p.phase, "done")
+
+        def broken(f):
+            raise OSError(5, "Input/output error")
+        with mock.patch.object(fsutil.Flusher, "flush", broken):
+            p = self.migration(self.scan(), Selection(user="Alex", categories=["desktop"])).run()
+        self.assertEqual(p.phase, "failed")                      # never "done" if the drive says otherwise
+        self.assertIn("Input/output error", p.message)
+
+    def test_resume_when_the_rest_fits(self):
+        inv = self.scan()
+        cats = ["desktop", "documents", "downloads", "videos"]
+        self.migration(inv, Selection(user="Alex", categories=["documents", "videos"])).run()
+        need = self.migration(inv, Selection(user="Alex", categories=cats)).plan()["total_bytes"]
+        # Less free space than everything together, but enough for what's left.
+        with mock.patch.object(migrate, "_free_space", lambda p: migrate.HOME_MARGIN + need - 6000):
+            self.assertTrue(self.migration(inv, Selection(user="Alex", categories=cats)).plan()["ok"])
+        with mock.patch.object(migrate, "_free_space", lambda p: migrate.HOME_MARGIN + 100):
+            self.assertFalse(self.migration(inv, Selection(user="Alex", categories=cats)).plan()["ok"])
+
+    def test_full_drive_stops(self):
+        m = self.migration(self.scan(), Selection(user="Alex", categories=["desktop", "pictures"]))
+        with mock.patch.object(migrate.os, "replace", side_effect=OSError(28, "No space left on device")):
+            p = m.run()
+        self.assertEqual(p.phase, "failed")
+        self.assertIn("full", p.message)
+        self.assertLess(p.done_files, 2)                         # not one error per file
+
+    def test_unplugged_drive_stops(self):
+        m = self.migration(self.scan(), Selection(user="Alex", categories=["desktop", "pictures"]))
+        real = migrate.os.replace
+
+        def unplug(a, b):
+            m.copier.root_dev = -2    # the mount point now belongs to another drive
+            raise OSError(5, "Input/output error")
+        with mock.patch.object(migrate.os, "replace", unplug):
+            p = m.run()
+        self.assertIsNotNone(real)
+        self.assertEqual(p.phase, "failed")
+        self.assertIn("disconnected", p.message)
+
+    def test_fat32_and_big_files(self):
+        inv = self.scan()
+        inv.user("Alex").folders["videos"].stats.largest = 5 * 1024 ** 3
+        target = migrate.BundleTarget(os.path.join(self.tmp, "b"))
+        with mock.patch.object(migrate, "filesystem_type", lambda p: "vfat"):
+            self.assertIn("exFAT", " ".join(self.migration(inv, target=target).plan()["problems"]))
+            self.assertTrue(self.migration(inv, Selection(user="Alex", categories=["desktop"]), target=target).plan()["ok"])
+        with mock.patch.object(migrate, "filesystem_type", lambda p: "exfat"):
+            self.assertTrue(self.migration(inv, target=target).plan()["ok"])
 
 
 class Pieces(unittest.TestCase):

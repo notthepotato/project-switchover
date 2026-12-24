@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 from typing import Callable, Dict, List, Optional
 
 from . import apps as apps_mod
 from . import browsers, steam
-from .fsutil import find_ci, tree_stats
+from .fsutil import find_ci, is_junk, link_kind, onedrive_blocked, tree_stats
 from .maps import klids_to_xkb, windows_tz_to_iana
-from .model import Folder, FontFile, Inventory, UserSettings, WindowsInfo, WindowsUser
+from .model import Folder, FontFile, Inventory, OtherFolder, Stats, UserSettings, WindowsInfo, WindowsUser
 from .regf import READ_ERRORS, Hive, HiveError
 
 SKIP_PROFILES = {"default", "default user", "public", "all users", "defaultuser0",
@@ -31,6 +32,29 @@ SHELL_FOLDERS = {
     "videos": ("My Video", "Videos"),
 }
 FONT_EXTS = (".ttf", ".otf", ".ttc", ".otc")
+
+# -- "Other folders": everything else that might be somebody's --
+# In C:\Users\<name>: Windows' own, never shown.
+PROFILE_SKIP = {"appdata", "application data", "cookies", "local settings", "nethood", "printhood", "recent",
+                "sendto", "start menu", "templates", "my documents", "microsoftedgebackups", "intelgraphicsprofiles",
+                "links", "searches", "onedrivetemp"}
+# Kept even though other folders starting with a dot are programs' settings and caches.
+DOT_KEEP = {".ssh", ".gnupg"}
+# Shown, but not ticked: programs can download or make these again.
+PROFILE_UNTICKED = {"anaconda3", "miniconda3", "scoop", "node_modules", "go", "favorites"}
+# In C:\: Windows' and drivers' own, never shown.
+DRIVE_SKIP = {"windows", "program files", "program files (x86)", "program files (arm)", "programdata", "users",
+              "perflogs", "recovery", "system volume information", "documents and settings", "msocache", "config.msi",
+              "boot", "efi", "onedrivetemp", "inetpub", "intel", "amd", "nvidia", "esd", "windows10upgrade",
+              "windowsapps", "wpsystem", "wudownloadcache", "deliveryoptimization", "swsetup", "system.sav", "hp",
+              "dell", "drivers", "esupport", "temp", "tmp", "found.000"}
+# Shown, but not ticked: games, tools and leftovers that are big or easy to get again.
+DRIVE_UNTICKED = {"steamlibrary", "steam", "xboxgames", "riot games", "epic games", "games", "gog games", "ea games",
+                  "ubisoft", "battle.net", "windows.old", "msys64", "cygwin64", "mingw64", "tools", "python"}
+LOOSE_SKIP = re.compile(r"^(\$|ntuser\.|bootmgr$|bootnxt$|boottel\.dat$|(pagefile|hiberfil|swapfile)\.sys$|dumpstack\.log|.*\.(blf|regtrans-ms)$)",
+                        re.IGNORECASE)
+ONEDRIVE_BLOCKED = ("It's in OneDrive, and Linux opened this drive with a driver that can't read OneDrive's files. "
+                    "They will NOT be copied.")
 
 Progress = Callable[[str], None]
 
@@ -69,6 +93,15 @@ class WindowsDrive:
             return None  # lives on another drive we haven't got mounted here
         rest = m.group(2)
         return find_ci(self.root, rest) if rest else self.root
+
+    def blocked(self, winpath: str, env: Optional[Dict[str, str]] = None) -> bool:
+        """Is it, or a folder it's in, there but impossible to open with this driver?"""
+        parts = self.expand(winpath, env or {}).replace("/", "\\").split("\\")
+        for n in range(2, len(parts) + 1):
+            local = self.to_local("\\".join(parts[:n]))
+            if local and os.path.islink(local):
+                return link_kind(local) == "blocked"
+        return False
 
     def expand(self, s: str, env: Dict[str, str]) -> str:
         base = {"SYSTEMDRIVE": f"{self.system_drive}:", "SYSTEMROOT": f"{self.system_drive}:\\Windows",
@@ -200,19 +233,23 @@ def _user(name: str, profile: str, sid: str, drive: WindowsDrive, software: Opti
             shown = drive.expand(winpath, env)
             local = drive.to_local(winpath, env)
             note = ""
-            if local is None:
+            blocked = drive.blocked(winpath, env)
+            if blocked:
+                local, note = None, ONEDRIVE_BLOCKED
+            elif local is None:
                 m = re.match(r"^([A-Za-z]):", shown)
                 if m and m.group(1).upper() != drive.system_drive:
                     note = f"This folder is on drive {m.group(1).upper()}:, which isn't part of this Windows partition."
                 else:
                     note = "This folder doesn't exist."
-            u.folders[cat] = Folder(category=cat, path=local, windows_path=shown, note=note)
+            u.folders[cat] = Folder(category=cat, path=local, windows_path=shown, note=note, blocked=blocked)
 
         od_win = env.get("ONEDRIVE") or f"{win_profile}\\OneDrive"
         od_local = drive.to_local(od_win, env)
+        od_blocked = drive.blocked(od_win, env)
         u.folders["onedrive"] = Folder(category="onedrive", path=od_local if od_local and os.path.isdir(od_local) else None,
-                                       windows_path=drive.expand(od_win, env),
-                                       note="" if od_local else "No OneDrive folder on this PC.")
+                                       windows_path=drive.expand(od_win, env), blocked=od_blocked,
+                                       note=ONEDRIVE_BLOCKED if od_blocked else "" if od_local else "No OneDrive folder on this PC.")
         # don't count redirected folders twice: they're copied under their own category
         if od_local:
             u.folders["onedrive"].exclude = [f.path for c, f in u.folders.items()
@@ -222,6 +259,7 @@ def _user(name: str, profile: str, sid: str, drive: WindowsDrive, software: Opti
                 if f.path:
                     progress(f"Measuring {name}'s {cat}")
                     f.stats = tree_stats(f.path, f.exclude)
+        u.other = _other_folders(u, drive, with_sizes, progress)
 
         # -- settings
         s = UserSettings()
@@ -284,6 +322,70 @@ def _user(name: str, profile: str, sid: str, drive: WindowsDrive, software: Opti
     return u
 
 
+def _loose_stats(folder: str) -> Stats:
+    s = Stats()
+    try:
+        entries = list(os.scandir(folder))
+    except OSError:
+        s.unreadable += 1
+        return s
+    for e in entries:
+        try:
+            st = os.lstat(e.path)
+        except OSError:
+            s.unreadable += 1
+            continue
+        if stat.S_ISREG(st.st_mode) and not LOOSE_SKIP.match(e.name) and not is_junk(e.name, False):
+            s.files += 1
+            s.bytes += st.st_size
+            s.largest = max(s.largest, st.st_size)
+    return s
+
+
+def _other_folders(u: WindowsUser, drive: WindowsDrive, with_sizes: bool, progress: Progress) -> List[OtherFolder]:
+    """Folders with files in them that no other category brings, so that nobody
+    finds out after erasing Windows that C:\\Projects was never copied."""
+    taken = [f.path for f in u.folders.values() if f.path]
+    out: List[OtherFolder] = []
+
+    def add(where: str, folder: str, windows_folder: str, name: str, suggested: bool) -> None:
+        path = os.path.join(folder, name)
+        if any(path == t or path.startswith(t + "/") for t in taken):
+            return
+        exclude = [t for t in taken if t.startswith(path + "/")]
+        progress(f"Looking at {windows_folder}\\{name}")
+        stats = tree_stats(path, exclude)
+        if stats.files or stats.online_only or stats.blocked or stats.unreadable:
+            out.append(OtherFolder(id=f"{where}:{name}", name=name, path=path, windows_path=f"{windows_folder}\\{name}",
+                                   suggested=suggested, stats=stats, exclude=exclude))
+
+    def look(where: str, folder: str, windows_folder: str, skip: set, unticked: set) -> None:
+        try:
+            names = sorted(os.listdir(folder), key=str.lower)
+        except OSError:
+            return
+        loose = _loose_stats(folder)
+        if loose.files:
+            out.append(OtherFolder(id=f"{where}:*", name="Files in " + windows_folder, path=folder, loose=True,
+                                   windows_path=windows_folder, stats=loose))
+        for name in names:
+            low = name.lower()
+            path = os.path.join(folder, name)
+            if low in skip or low.startswith("$") or not stat.S_ISDIR(os.lstat(path).st_mode):
+                continue
+            if where == "profile" and low.startswith("onedrive") and u.folders["onedrive"].path == path:
+                continue
+            add(where, folder, windows_folder, name, low not in unticked and (not low.startswith(".") or low in DOT_KEEP))
+
+    if with_sizes:
+        look("profile", u.profile, f"{drive.system_drive}:\\Users\\{u.name}", PROFILE_SKIP, PROFILE_UNTICKED)
+        look("drive", drive.root, f"{drive.system_drive}:", DRIVE_SKIP, DRIVE_UNTICKED)
+        users = find_ci(drive.root, "Users")
+        if users and os.path.isdir(os.path.join(users, "Public")):
+            add("shared", users, f"{drive.system_drive}:\\Users", "Public", True)
+    return out
+
+
 def scan(root: str, with_sizes: bool = True, progress: Optional[Progress] = None,
          wifi_dir: Optional[str] = None) -> Inventory:
     from .wifi import load_exports  # local import keeps module load light
@@ -309,6 +411,11 @@ def scan(root: str, with_sizes: bool = True, progress: Optional[Progress] = None
             inv.warnings.append("Windows was hibernated or shut down with Fast Startup, so it's only safe to read. "
                                 "That's all Switchover does, but recent changes may be missing. "
                                 "For a clean copy, start Windows and choose Restart, or run the Get Ready helper.")
+        if onedrive_blocked(root):
+            inv.warnings.append("OneDrive's files on this drive can't be read, because Linux opened it with an older NTFS "
+                                "driver (ntfs-3g). They will NOT be copied, even the ones that are on this PC. To fix it, "
+                                "eject the Windows drive in your file manager and let Switchover open it, or copy "
+                                "those files to another folder in Windows first.")
         for name, local, sid in _profiles(software, drive):
             inv.users.append(_user(name, local, sid, drive, software, inv.warnings, with_sizes, progress))
         if not inv.users:

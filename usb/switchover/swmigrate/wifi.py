@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import glob
 import os
+import re
 import subprocess
 import xml.etree.ElementTree as ET
 from typing import Callable, List, Optional, Sequence, Tuple
@@ -108,7 +109,8 @@ def default_runner(cmd: Sequence[str]) -> Tuple[int, str]:
 
 def existing_connections(run: Runner) -> List[str]:
     code, out = run(["nmcli", "-t", "-f", "NAME", "connection", "show"])
-    return [line.strip() for line in out.splitlines()] if code == 0 else []
+    # nmcli -t writes ":" and "\\" in names as "\\:" and "\\\\"
+    return [re.sub(r"\\(.)", r"\1", line.strip()) for line in out.splitlines()] if code == 0 else []
 
 
 def import_profiles(profiles: List[WifiProfile], run: Runner = default_runner) -> List[Tuple[str, bool, str]]:

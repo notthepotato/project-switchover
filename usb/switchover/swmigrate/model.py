@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional
 
 # Order matters: it's the order shown in the UI and run during migration.
 FOLDER_CATEGORIES = ["desktop", "documents", "downloads", "music", "pictures", "videos", "onedrive"]
-CATEGORIES = FOLDER_CATEGORIES + ["browsers", "settings", "fonts", "wifi", "apps", "steam"]
+CATEGORIES = FOLDER_CATEGORIES + ["other", "browsers", "settings", "fonts", "wifi", "apps", "steam"]
 DEFAULT_OFF = {"steam"}
 
 LABELS = {
@@ -20,6 +20,7 @@ LABELS = {
     "pictures": "Pictures",
     "videos": "Videos",
     "onedrive": "OneDrive (files stored on this PC)",
+    "other": "Other folders",
     "browsers": "Browser data",
     "settings": "Wallpaper, dark mode, time zone, keyboard",
     "fonts": "Fonts you installed",
@@ -36,6 +37,9 @@ class Stats:
     online_only: int = 0      # cloud placeholders that aren't on this PC
     skipped: int = 0          # junk we never copy (desktop.ini, shortcuts, ...)
     unreadable: int = 0       # folders or files that couldn't be opened (permissions, disk errors)
+    blocked: int = 0          # OneDrive files or folders the NTFS driver in use can't open
+    links: int = 0            # links to other places, which aren't followed
+    largest: int = 0          # size of the biggest file
 
 
 @dataclass
@@ -46,6 +50,20 @@ class Folder:
     stats: Stats = field(default_factory=Stats)
     note: str = ""
     exclude: List[str] = field(default_factory=list)  # absolute paths to leave out
+    blocked: bool = False         # it's there, but the NTFS driver in use can't open it
+
+
+@dataclass
+class OtherFolder:
+    """A folder outside the usual ones, e.g. C:\\Projects or C:\\Users\\A\\Saved Games."""
+    id: str                       # where it is: "profile:Projects", "drive:Projects"
+    name: str                     # its own name
+    path: str                     # absolute path on this machine
+    windows_path: str = ""
+    loose: bool = False           # only the files directly in it, not its folders
+    suggested: bool = True        # ticked unless the user says otherwise
+    stats: Stats = field(default_factory=Stats)
+    exclude: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -122,6 +140,7 @@ class WindowsUser:
     profile: str                  # absolute path of C:\Users\<name> on this machine
     sid: str = ""
     folders: Dict[str, Folder] = field(default_factory=dict)
+    other: List[OtherFolder] = field(default_factory=list)
     browsers: List[BrowserProfile] = field(default_factory=list)
     fonts: List[FontFile] = field(default_factory=list)
     settings: UserSettings = field(default_factory=UserSettings)
@@ -173,12 +192,14 @@ class Inventory:
 class Selection:
     user: Optional[str] = None
     categories: List[str] = field(default_factory=lambda: [c for c in CATEGORIES if c not in DEFAULT_OFF])
+    other: Optional[List[str]] = None      # ids of other folders; None = the suggested ones
     browsers: Optional[List[str]] = None   # profile ids; None = all
     wifi: Optional[List[str]] = None       # profile names; None = all
     steam: Optional[List[str]] = None      # appids; None = all
     apps: Optional[List[str]] = None       # app names to put in the install script; None = all
     apply_settings: bool = True
     delete_wifi_export: bool = False
+    check: bool = True                     # read a bundle back afterwards and compare
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "Selection":
@@ -215,6 +236,10 @@ def inventory_from_dict(d: Dict[str, Any]) -> Inventory:
             f = _build(Folder, fd)
             f.stats = _build(Stats, fd.get("stats") or {})
             u.folders[cat] = f
+        for od in ud.get("other") or []:
+            o = _build(OtherFolder, od)
+            o.stats = _build(Stats, od.get("stats") or {})
+            u.other.append(o)
         for bd in ud.get("browsers") or []:
             b = _build(BrowserProfile, bd)
             b.stats = _build(Stats, bd.get("stats") or {})

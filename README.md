@@ -4,6 +4,7 @@ A USB stick that moves you from Windows to Linux without losing your stuff.
 
 Switchover brings over:
 - your **files**: Desktop, Documents, Downloads, Music, Pictures, Videos and OneDrive, following folders you moved
+- **everything else that looks like yours**: folders such as `C:\Projects` or *Saved Games* that are easy to forget
 - **browsers**: the whole Firefox profile; bookmarks and history from Chrome, Edge, Brave, Vivaldi and Opera
 - **Wi-Fi networks** with their passwords
 - **settings**: wallpaper, dark mode, time zone and keyboard layouts
@@ -20,11 +21,12 @@ and give them friendly menu names with a plain text file.
 **New here? Follow the [setup guide](docs/SETUP.md)**: what you need, making
 the USB stick, and step-by-step instructions for each way of switching.
 
-> **Status: early, and not yet tested on real hardware.** The migration tool
-> has a full automated test suite against simulated Windows drives, including
-> browser tests of the picker UI. The GRUB menu, the Windows helper and the
-> stick builder have only been reviewed, not run. See
-> [What's tested](#whats-tested). Keep a backup of anything important.
+> **Status: early, and not yet tested on real hardware.** Every change is
+> tested automatically: the migration tool against simulated Windows drives and
+> real NTFS file systems, the picker in a browser, the Windows helper on
+> Windows, and a real stick that's built and booted in an emulated PC, with
+> Secure Boot too. See [What's tested](#whats-tested). Keep a backup of
+> anything important.
 
 ## How it works
 
@@ -49,6 +51,12 @@ Safety rules the copier never breaks:
 - **Nothing on the Linux side is overwritten.** If a different file with the
   same name exists, Windows' copy is saved as `name (from Windows).ext`.
 - **Running it again resumes.** Files already copied are skipped.
+- **Nothing is left out silently.** Files that can't be copied (only in the
+  cloud, damaged, or in a OneDrive folder Linux can't open) are counted, listed
+  and shown before you start and when it's done. So are folders you didn't pick.
+- **"Done" means it's on the drive**, not still in memory. A bundle is then
+  read back and compared with what was read from Windows, which catches failing
+  and fake USB drives before you erase anything.
 - **It refuses to copy into a live session's home folder**, because that only
   lives in RAM and is wiped on restart. It offers a bundle instead.
 
@@ -59,6 +67,7 @@ bash Run-Switchover.sh disks                                   # find Windows, o
 bash Run-Switchover.sh scan /media/me/Windows                  # what's there
 bash Run-Switchover.sh migrate /media/me/Windows --user Alex   # into this account
 bash Run-Switchover.sh export /media/me/Windows /media/me/USB/bundle --user Alex
+bash Run-Switchover.sh check /media/me/USB/bundle              # read it back: is every file intact?
 bash Run-Switchover.sh import /media/me/USB/bundle
 bash Run-Switchover.sh bootcheck --fix                         # dual-boot menu + clock
 ```
@@ -128,7 +137,11 @@ tests/                       python -m unittest discover -s tests
 ```sh
 python3 -m unittest discover -s tests -v   # the test suite
 python3 tests/isolation_check.py           # every piece on its own, each in a fresh process
+sudo python3 -m unittest tests/test_real_ntfs.py   # with Linux's real NTFS drivers (needs ntfs-3g)
+sudo python3 tests/boot_test.py            # builds a stick and boots it in QEMU (see the file for what it needs)
 ```
+
+GitHub Actions runs all of it on every push.
 
 `isolation_check.py` runs each test alone, each test file alone, the suite in
 shuffled orders, every module imported by itself, and each category migrated
@@ -140,9 +153,11 @@ Run it as a normal user too: root ignores file permissions.
 |---|---|
 | Registry reader, Windows scanner, copier, bundles, Wi-Fi, apps, browsers, boot check, CLI | Unit and end-to-end tests against a generated Windows drive with real registry hive files |
 | Picker UI | Clicked through in headless Chrome (skipped if Playwright isn't installed) |
-| `aliases.txt` preview | Unit tests |
-| GRUB scripts | Structural checks only. **Needs real boot testing.** |
-| `Get-ReadyToSwitch.ps1`, `make-stick.sh` | Syntax and argument checks only. **Needs testing on Windows and with a real stick.** |
+| OneDrive files, junctions | Real NTFS images with the same reparse points Windows makes, opened with `ntfs-3g` and the kernel's `ntfs3` |
+| `make-stick.sh`, the boot menu, `aliases.txt`, every boot recipe | A stick is built and booted in an emulated UEFI PC, and its menu is used to start ISOs laid out like Kubuntu's, Mint's, Debian's, Arch's and Fedora's, with Ubuntu's real signed kernel |
+| Secure Boot | The same with Secure Boot on: enrolling the key in MokManager, booting, and refusing an unsigned kernel |
+| `Get-ReadyToSwitch.ps1`, `Preview menu.bat` | Run on Windows. (A test PC has no BitLocker and no Wi-Fi, so those two steps only show they're skipped properly.) |
+| **Real PCs, real distro ISOs, BitLocker** | **Not yet** |
 
 Running the migration tool needs Python 3.8+ and nothing else. Optional system
 tools it uses when present: `udisksctl`, `lsblk`, `nmcli`, `timedatectl`,

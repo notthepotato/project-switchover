@@ -7,13 +7,18 @@ Rules this module never breaks:
   * nothing in the destination is ever overwritten; a different file with the
     same name is kept and ours is saved as "name (from Windows).ext"
   * running it again resumes: files that are already there are skipped
+  * nothing is left out silently: what couldn't be copied is counted and listed
+  * it's only done when everything is really on the drive, not just in memory.
+    A bundle is then read back and compared with what was read from Windows
 """
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import threading
@@ -22,13 +27,18 @@ from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import __version__, apps as apps_mod, browsers, wifi as wifi_mod
-from .fsutil import human, is_within, plural, walk_files
+from .fsutil import Flusher, filesystem_type, human, is_junk, is_within, plural, walk_files
 from .linuxenv import SettingsApplier, guess_image_ext, is_live_session, xdg_dirs
-from .model import (CATEGORIES, FOLDER_CATEGORIES, LABELS, BrowserProfile, Inventory, Selection,
-                    SteamGame, WindowsUser, inventory_from_dict)
+from .model import (CATEGORIES, FOLDER_CATEGORIES, LABELS, BrowserProfile, Inventory, OtherFolder, Selection,
+                    SteamGame, Stats, WindowsUser, inventory_from_dict)
+from .windows import LOOSE_SKIP
 
 CHUNK = 1024 * 1024
+FLUSH_EVERY = 256 * CHUNK      # so that "copied" on the progress bar means about that
 BUNDLE_MANIFEST = "switchover-bundle.json"
+BUNDLE_CHECKSUMS = "switchover-checksums.sha256"   # sha256sum -c can read it too
+FAT32_MAX = 4 * 1024 ** 3 - 1
+OTHER_WHERE = {"profile": "", "drive": "Drive", "shared": "Shared"}
 BUNDLE_FORMAT = "switchover-bundle"
 HOME_MARGIN = 1024 ** 3        # keep 1 GB free in the Linux home
 BUNDLE_MARGIN = 50 * 1024 ** 2
@@ -38,9 +48,13 @@ class Cancelled(Exception):
     pass
 
 
+class DriveTrouble(Exception):
+    """Nothing more can be written: the drive is full, read-only or gone."""
+
+
 @dataclass
 class Progress:
-    phase: str = "idle"           # idle, running, done, failed, cancelled
+    phase: str = "idle"           # idle, running, checking, done, failed, cancelled
     step: str = ""
     current: str = ""
     total_bytes: int = 0
@@ -51,6 +65,9 @@ class Progress:
     already_there: int = 0
     renamed: int = 0
     online_only: int = 0
+    links: int = 0                # links to other places, not followed
+    checked: int = 0              # files read back from the bundle and found intact
+    verified: Optional[bool] = None   # None: not checked (or not to the end)
     error_count: int = 0
     errors: List[str] = field(default_factory=list)
     results: List[Dict[str, Any]] = field(default_factory=list)
@@ -84,6 +101,10 @@ class HomeTarget:
         return self.dirs[cat]
 
 
+    def other(self, user: str, where: str) -> str:
+        return os.path.normpath(os.path.join(self.home, "From Windows", OTHER_WHERE[where]))
+
+
 class BundleTarget:
     kind = "bundle"
 
@@ -96,6 +117,9 @@ class BundleTarget:
 
     def folder(self, user: str, cat: str) -> str:
         return os.path.join(self.user_dir(user), "folders", cat)
+
+    def other(self, user: str, where: str) -> str:
+        return os.path.join(self.user_dir(user), "other", where)
 
 
 def _safe(name: str) -> str:
@@ -157,6 +181,11 @@ def safe_component(name: str) -> str:
 
 class Copier:
     def __init__(self, progress: Progress, log: Callable[[str], None], cancel: threading.Event) -> None:
+        self.flusher: Optional[Flusher] = None
+        self.checksums: Optional["Checksums"] = None
+        self.root = ""                # where everything goes, to notice if that drive disappears
+        self.root_dev = -1
+        self._unflushed = 0
         self.p = progress
         self.log = log
         self.cancel = cancel
@@ -177,19 +206,17 @@ class Copier:
         self.last_target = dst
         if os.path.lexists(dst):
             if _same(st, dst):
-                self.p.already_there += 1
-                self.p.done_bytes += st.st_size
-                return "same"
+                return self._already_there(src, dst, st)
             n = 1
             while os.path.lexists(_alt_name(dst, n)):
                 if _same(st, _alt_name(dst, n)):
                     self.last_target = _alt_name(dst, n)
-                    self.p.already_there += 1
-                    self.p.done_bytes += st.st_size
-                    return "same"
+                    return self._already_there(src, self.last_target, st)
                 n += 1
             self.last_target = target = _alt_name(dst, n)
         part = _part_name(target)
+        before = self.p.done_bytes
+        digest = hashlib.sha256() if self.checksums else None
         try:
             os.makedirs(os.path.dirname(target), exist_ok=True)
             with open(src, "rb") as fi, open(part, "wb") as fo:
@@ -200,7 +227,14 @@ class Copier:
                     if not buf:
                         break
                     fo.write(buf)
+                    if digest:
+                        digest.update(buf)
                     self.p.done_bytes += len(buf)
+                    self._unflushed += len(buf)
+                    if self.flusher and self._unflushed >= FLUSH_EVERY:
+                        fo.flush()
+                        self._unflushed = 0
+                        self.flusher.flush()
             if os.path.getsize(part) != st.st_size:
                 raise OSError(f"size mismatch after copy ({os.path.getsize(part)} != {st.st_size})")
             os.replace(part, target)
@@ -210,14 +244,65 @@ class Copier:
             raise
         except OSError as e:
             _unlink(part)
+            self._drive_ok(e)
+            self.p.done_bytes = before + st.st_size   # keep the progress bar honest
             self._err(f"{src}: {e.strerror or e}")
             return "error"
+        if self.checksums:
+            self.checksums.add(target, digest.hexdigest())
         if target != dst:
             self.p.renamed += 1
             self.log(f"kept your existing {dst}; saved Windows' copy as {os.path.basename(target)}")
             return "renamed"
         self.p.copied += 1
         return "copied"
+
+    def _drive_ok(self, e: OSError) -> None:
+        """One bad file is skipped; a drive that can't take any more files isn't."""
+        if e.errno in (errno.ENOSPC, errno.EDQUOT):
+            raise DriveTrouble("The drive is full. Free up some space, then run it again: it picks up where it stopped.")
+        if e.errno == errno.EROFS:
+            raise DriveTrouble("The drive can't be written to. It may be failing, or its lock switch is on.")
+        if self.root_dev != -1:
+            try:
+                here = os.stat(self.root).st_dev == self.root_dev
+            except OSError:
+                here = False
+            if not here:
+                raise DriveTrouble(f"The drive with {self.root} was disconnected. Plug it back in, then run it again: "
+                                   "it picks up where it stopped.")
+
+    def _already_there(self, src: str, dst: str, st: os.stat_result) -> str:
+        if self.checksums and not self.checksums.has(dst):
+            # Copied by a run that was cut off before it noted the checksum. Take it
+            # from Windows' file, so that the check at the end still means something.
+            try:
+                self.checksums.add(dst, file_sha256(src, self.cancel))
+            except OSError as e:
+                self.p.done_bytes += st.st_size
+                self._err(f"{src}: {e.strerror or e}")
+                return "error"
+        self.p.already_there += 1
+        self.p.done_bytes += st.st_size
+        return "same"
+
+    def copy_loose(self, src: str, dst: str) -> Dict[str, int]:
+        """Only the files directly in src."""
+        counts = {"copied": 0, "same": 0, "renamed": 0, "error": 0, "online": 0}
+        for name in sorted(os.listdir(src)):
+            path = os.path.join(src, name)
+            try:
+                st = os.lstat(path)
+            except OSError as e:
+                counts["error"] += 1
+                self._err(f"{path}: {e.strerror or e}")
+                continue
+            if not stat.S_ISREG(st.st_mode) or is_junk(name, False) or LOOSE_SKIP.match(name):
+                continue
+            self.p.current = name
+            counts[self.copy_file(path, self.route(dst, name), st)] += 1
+            self.p.done_files += 1
+        return counts
 
     def copy_tree(self, src: str, dst: str, exclude: List[str] = (), skip_names: set = frozenset()) -> Dict[str, int]:
         counts = {"copied": 0, "same": 0, "renamed": 0, "error": 0, "online": 0}
@@ -229,6 +314,14 @@ class Copier:
             if os.path.basename(path).lower() in skip_names:
                 continue
             if kind == "junk":
+                continue
+            if kind == "blocked":
+                counts["error"] += 1
+                self._err(f"{path}: not copied, because Linux's NTFS driver can't open it (it's in OneDrive)")
+                continue
+            if kind == "link":
+                self.p.links += 1
+                self.log(f"didn't follow the link {path} -> {_link_target(path)}")
                 continue
             if kind == "online":
                 counts["online"] += 1
@@ -264,6 +357,111 @@ class Copier:
         return r
 
 
+def _link_target(path: str) -> str:
+    try:
+        return os.readlink(path)
+    except OSError:
+        return "?"
+
+
+def file_sha256(path: str, cancel: Optional[threading.Event] = None, on_read: Optional[Callable[[int], None]] = None,
+                from_drive: bool = False) -> str:
+    """from_drive: make sure it's read from the drive, not from memory."""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        if from_drive and hasattr(os, "posix_fadvise"):
+            os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+        while True:
+            if cancel is not None and cancel.is_set():
+                raise Cancelled()
+            buf = f.read(CHUNK)
+            if not buf:
+                return h.hexdigest()
+            h.update(buf)
+            if on_read:
+                on_read(len(buf))
+
+
+class Checksums:
+    """What every file in a bundle should be, in the format sha256sum uses."""
+
+    def __init__(self, root: str) -> None:
+        self.root = root
+        self.path = os.path.join(root, BUNDLE_CHECKSUMS)
+        self.sums: Dict[str, str] = {}
+        try:
+            with open(self.path, encoding="utf-8", errors="surrogateescape") as f:
+                for line in f:
+                    m = re.match(r"^([0-9a-f]{64})  (.+)\n$", line)
+                    if m:   # (a line cut short by pulling the plug doesn't match)
+                        self.sums[m.group(2)] = m.group(1)
+        except OSError:
+            pass
+        self._file = None
+
+    def _key(self, path: str) -> str:
+        return "./" + os.path.relpath(path, self.root).replace(os.sep, "/")
+
+    def has(self, path: str) -> bool:
+        return self._key(path) in self.sums
+
+    def add(self, path: str, digest: str) -> None:
+        if self._file is None:
+            os.makedirs(self.root, exist_ok=True)
+            self._file = open(self.path, "a", encoding="utf-8", errors="surrogateescape")
+            if self._file.tell():
+                self._file.write("\n")   # the last line may have been cut short
+        self.sums[self._key(path)] = digest
+        self._file.write(f"{digest}  {self._key(path)}\n")
+
+    def finish(self) -> None:
+        """One line per file that's there, however many runs it took."""
+        self.close()
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8", errors="surrogateescape") as f:
+            for rel in sorted(self.sums):
+                if os.path.lexists(os.path.join(self.root, rel)):
+                    f.write(f"{self.sums[rel]}  {rel}\n")
+        os.replace(tmp, self.path)
+
+    def close(self) -> None:
+        if self._file is not None:
+            self._file.close()
+            self._file = None
+
+
+def check_bundle(root: str, progress: Progress, cancel: threading.Event) -> List[str]:
+    """Reads every file in a bundle back from the drive and compares it with what
+    was read from Windows. Returns what's wrong. Raises Cancelled if stopped."""
+    sums = Checksums(root).sums
+    if not sums:
+        raise ValueError("This bundle has no checksums (it was made by an older Switchover), so it can't be checked.")
+    sizes = {}
+    problems: List[str] = []
+    for rel in sums:
+        try:
+            sizes[rel] = os.path.getsize(os.path.join(root, rel))
+        except OSError:
+            problems.append(f"{rel[2:]}: missing")
+    progress.done_bytes, progress.total_bytes = 0, sum(sizes.values())
+    progress.done_files, progress.total_files, progress.checked = 0, len(sizes), 0
+
+    def read(n: int) -> None:
+        progress.done_bytes += n
+    for rel in sizes:
+        progress.current = os.path.basename(rel)
+        try:
+            if file_sha256(os.path.join(root, rel), cancel, read, from_drive=True) == sums[rel]:
+                progress.checked += 1
+            else:
+                problems.append(f"{rel[2:]}: damaged (it isn't what was copied)")
+        except OSError as e:
+            problems.append(f"{rel[2:]}: {e.strerror or e}")
+        progress.done_files += 1
+    progress.verified = not problems
+    return problems
+
+
 def _unlink(p: str) -> None:
     try:
         os.unlink(p)
@@ -291,10 +489,15 @@ class Migration:
         self.copier = Copier(self.progress, self.log, self.cancel)
         # what an export writes into the bundle manifest (paths relative to the bundle)
         self._bundle_user: Optional[WindowsUser] = None
+        self._bundle_before: Optional[Dict[str, Any]] = None   # the manifest of earlier exports to it
+        self._wifi_done: List[Any] = []   # exports to delete once the bundle is safe
 
     # -- selection helpers
     def cats(self) -> List[str]:
         return [c for c in CATEGORIES if c in self.sel.categories]
+
+    def other(self) -> List[OtherFolder]:
+        return [o for o in self.user.other if (o.suggested if self.sel.other is None else o.id in self.sel.other)]
 
     def browsers(self) -> List[BrowserProfile]:
         return [b for b in self.user.browsers if self.sel.browsers is None or b.id in self.sel.browsers]
@@ -312,6 +515,7 @@ class Migration:
     def plan(self) -> Dict[str, Any]:
         items = []
         warnings: List[str] = []
+        largest = 0
         for c in self.cats():
             b = f = 0
             if c in FOLDER_CATEGORIES:
@@ -321,11 +525,15 @@ class Migration:
                         warnings.append(f"{LABELS[c]}: {fo.note}")
                     continue
                 b, f = fo.stats.bytes, fo.stats.files
-                if fo.stats.unreadable:
-                    warnings.append(f"{LABELS[c]}: {fo.stats.unreadable} folders or files can't be read "
-                                    "(no permission) and will be skipped. They'll be listed when it's done.")
-                if fo.stats.online_only:
-                    warnings.append(f"{LABELS[c]}: {fo.stats.online_only} files are online-only (in the cloud, not on this PC) and won't be copied.")
+                largest = max(largest, fo.stats.largest)
+                warnings += _left_out(LABELS[c], fo.stats)
+            elif c == "other":
+                others = self.other()
+                b = sum(o.stats.bytes for o in others)
+                f = sum(o.stats.files for o in others)
+                largest = max([largest] + [o.stats.largest for o in others])
+                for o in others:
+                    warnings += _left_out(o.windows_path, o.stats)
             elif c == "browsers":
                 bs = self.browsers()
                 b = sum(x.stats.bytes for x in bs)
@@ -342,13 +550,26 @@ class Migration:
                 if self.target.kind == "bundle" and f:
                     warnings.append("The bundle will hold your Wi-Fi passwords until you import it. Keep it somewhere safe.")
             items.append({"category": c, "label": LABELS[c], "bytes": b, "files": f})
+        # Folders found but not picked: the last chance to notice before erasing Windows.
+        picked = {o.id for o in self.other()} if "other" in self.sel.categories else set()
+        left = [o for o in self.user.other if o.id not in picked]
+        if left:
+            shown = ", ".join(f"{o.windows_path} ({human(o.stats.bytes)})" for o in left[:8])
+            warnings.append(f"Not picked, so not copied: {shown}" + (f" and {len(left) - 8} more." if len(left) > 8 else "."))
         total = sum(i["bytes"] for i in items)
         free = _free_space(self.target.root)
         margin = HOME_MARGIN if self.target.kind == "home" else BUNDLE_MARGIN
         problems = self._target_problems()
         enough = free is None or total + margin <= free
+        there = 0
+        if not enough and os.path.isdir(self.target.root):
+            there = self._already_copied()   # picking up where an earlier run stopped
+            enough = total - there + margin <= free
+        if filesystem_type(self.target.root) == "vfat" and largest > FAT32_MAX:
+            problems.append(f"The drive at {self.target.root} is formatted as FAT32, which can't hold files over 4 GB, "
+                            f"and you have some (up to {human(largest)}). Format it as exFAT, or use another drive.")
         if not enough:
-            problems.append(f"Not enough space: this needs {human(total)} plus {human(margin)} to spare, "
+            problems.append(f"Not enough space: this needs {human(total - there)} plus {human(margin)} to spare, "
                             f"but only {human(free)} is free at {self.target.root}.")
         if self.inv.kind == "windows" and self.inv.windows.hibernated:
             warnings.append("Windows was hibernated or shut down with Fast Startup, so the newest changes may be missing.")
@@ -356,6 +577,26 @@ class Migration:
                 "free_bytes": free, "ok": not problems, "problems": problems, "warnings": warnings,
                 "target": {"kind": self.target.kind, "root": self.target.root,
                            "report_dir": self.target.report_dir}}
+
+    def _already_copied(self) -> int:
+        """Bytes of the picked folders and games that an earlier run already copied."""
+        trees = [(fo.path, self.target.folder(self.user.name, c), fo.exclude) for c in self.cats()
+                 if c in FOLDER_CATEGORIES and (fo := self.user.folders.get(c)) and fo.path]
+        if "other" in self.cats():
+            trees += [(o.path, self._other_dst(o), o.exclude) for o in self.other() if not o.loose]
+        if "steam" in self.cats():
+            trees += [(g.game_dir, os.path.join(self._steam_dir(), "steamapps", "common", fit_name(g.installdir)), [])
+                      for g in self.games()]
+        done = 0
+        for src, dst, exclude in trees:
+            if not os.path.isdir(dst):
+                continue
+            for _path, rel, st, kind in walk_files(src, exclude):
+                if kind == "file":
+                    first = self.copier.route(dst, rel)
+                    if _same(st, first) or _same(st, _alt_name(first, 1)):
+                        done += st.st_size
+        return done
 
     def _target_problems(self) -> List[str]:
         problems = []
@@ -377,6 +618,10 @@ class Migration:
                 pass
             if os.path.isdir(root) and os.listdir(root) and not os.path.exists(os.path.join(root, BUNDLE_MANIFEST)):
                 problems.append("That folder isn't empty. Pick an empty folder (or a new one) for the bundle.")
+            before = _read_manifest(root)
+            pc = ((before or {}).get("inventory") or {}).get("windows", {}).get("computer_name") or ""
+            if pc and self.inv.windows.computer_name and pc != self.inv.windows.computer_name:
+                problems.append(f"That bundle is from another PC ({pc}). Pick a new folder for this one.")
         return problems
 
     # -- running
@@ -394,11 +639,18 @@ class Migration:
         p.total_files = plan["total_files"]
         self.log(f"Switchover {__version__}: {self.inv.kind} {self.inv.root} -> {self.target.kind} {self.target.root}")
         self.log(f"Windows user {self.user.name}; categories: {', '.join(self.cats())}")
+        flusher = self.copier.flusher = Flusher(self.target.root)
         try:
             if self.target.kind == "bundle":
                 # The bundle carries only what was picked; _do_* fill in their own parts.
                 self._bundle_user = WindowsUser(name=self.user.name, profile="", sid=self.user.sid)
+                self._bundle_before = _read_manifest(self.target.root)
                 self._write_manifest(complete=False)
+                self.copier.checksums = Checksums(self.target.root)
+            else:
+                os.makedirs(self.target.root, exist_ok=True)
+            self.copier.root = self.target.root
+            self.copier.root_dev = os.stat(self.target.root).st_dev
             for c in self.cats():
                 p.step = LABELS[c]
                 try:
@@ -408,7 +660,7 @@ class Migration:
                     ok = ok and p.error_count == errors_before   # any failed file marks the category
                     if msg:
                         p.results.append({"category": c, "label": LABELS[c], "ok": ok, "message": msg})
-                except Cancelled:
+                except (Cancelled, DriveTrouble):
                     raise
                 except Exception as e:  # keep going with the other categories
                     self.log(f"ERROR in {c}: {e!r}")
@@ -418,21 +670,87 @@ class Migration:
                 p.results.append({"category": "online", "label": "Online-only files", "ok": False,
                                   "message": f"{p.online_only} files were only in the cloud (OneDrive) and weren't on this PC. "
                                              "Get them from onedrive.com."})
+            if p.links:
+                p.results.append({"category": "links", "label": "Links", "ok": True,
+                                  "message": f"{plural(p.links, 'link')} to other places weren't followed. They're listed in the log."})
             if self.target.kind == "bundle":
                 self._write_manifest(complete=True)
+                manifest = os.path.join(self.target.root, BUNDLE_MANIFEST)
+                self.copier.checksums.add(manifest, file_sha256(manifest))
+                self.copier.checksums.finish()
+            p.current = ""
+            p.step = "Writing the last of it to the drive (don't unplug it yet)"
+            flusher.flush()
+            if self.target.kind == "bundle":
+                if self.sel.check:
+                    self._check()
+                if p.verified is not False:
+                    self._delete_exports(self._wifi_done)
             p.phase = "done"
         except Cancelled:
             p.phase = "cancelled"
             p.message = "Stopped. Run it again any time: files already copied are skipped."
+        except DriveTrouble as e:
+            p.phase = "failed"
+            p.message = str(e)
+            self.log(f"STOPPED: {e}")
         except Exception as e:
             p.phase = "failed"
             p.message = f"Something went wrong: {e}"
             self.log(f"FAILED: {e!r}")
         finally:
+            if self._bundle_user is not None and p.phase != "done":
+                try:
+                    self._write_manifest(complete=False)   # what did get copied can still be imported
+                except OSError as e:
+                    self.log(f"couldn't update the bundle's index: {e}")
+            if self.copier.checksums:
+                self.copier.checksums.close()
             p.finished = time.time()
             p.current = ""
             self._write_log()
+            try:
+                flusher.flush()   # the log, and what was copied before a stop
+            except OSError as e:
+                if p.phase == "done":
+                    p.phase = "failed"
+                    p.message = f"The drive reported an error while writing: {e.strerror or e}"
+            flusher.close()
         return p
+
+    def _check(self) -> None:
+        p = self.progress
+        p.phase = "checking"
+        p.step = "Reading everything back to check it"
+        copied = (p.done_files, p.total_files, p.done_bytes, p.total_bytes)
+        try:
+            problems = check_bundle(self.target.root, p, self.cancel)
+        except Cancelled:
+            self.log("the check was skipped")
+            p.results.append({"category": "check", "label": "Check", "ok": True,
+                              "message": "Skipped. Everything was copied, but not read back."})
+            return
+        finally:
+            p.done_files, p.total_files, p.done_bytes, p.total_bytes = copied
+        if not problems:
+            p.results.append({"category": "check", "label": "Check", "ok": True,
+                              "message": f"All {plural(p.checked, 'file')} read back from the drive are intact."})
+            return
+        for x in problems:
+            self.copier._err("CHECK " + x)
+        p.results.append({"category": "check", "label": "Check", "ok": False,
+                          "message": f"{plural(len(problems), 'file')} in the bundle can't be trusted. The drive may be failing or "
+                                     "fake. Don't erase Windows: save the bundle to a different drive."})
+        self._forget_damaged(problems)
+
+    def _forget_damaged(self, problems: List[str]) -> None:
+        """Removes damaged copies, so that running it again copies them again
+        instead of seeing them as already there."""
+        for x in problems:
+            rel = x.rsplit(": ", 1)[0]
+            if rel == BUNDLE_MANIFEST:
+                continue
+            _unlink(os.path.join(self.target.root, rel))
 
     # -- categories
     def _do_folder(self, cat: str) -> Optional[str]:
@@ -441,10 +759,32 @@ class Migration:
             return None
         dst = self.target.folder(self.user.name, cat)
         self.log(f"{cat}: {fo.path} -> {dst}")
-        c = self.copier.copy_tree(fo.path, dst, fo.exclude)
-        if self._bundle_user is not None:
+        if self._bundle_user is not None:   # before copying, so a stopped export can still be imported
             self._bundle_user.folders[cat] = replace(fo, path=_rel(dst, self.target.root), exclude=[])
+        c = self.copier.copy_tree(fo.path, dst, fo.exclude)
         return _summary(c, dst)
+
+    def _other_dst(self, o: OtherFolder) -> str:
+        where = o.id.split(":", 1)[0]
+        base = self.target.other(self.user.name, where if where in OTHER_WHERE else "profile")
+        return os.path.join(base, "Loose files") if o.loose else os.path.join(base, fit_name(safe_component(o.name)))
+
+    def _do_other(self, cat: str) -> Optional[str]:
+        msgs = []
+        for o in self.other():
+            self.progress.step = o.windows_path or o.name
+            dst = self._other_dst(o)
+            self.log(f"other: {o.path} -> {dst}")
+            if self._bundle_user is not None:
+                self._bundle_user.other.append(replace(o, path=_rel(dst, self.target.root), suggested=True, exclude=[]))
+            c = self.copier.copy_loose(o.path, dst) if o.loose else self.copier.copy_tree(o.path, dst, o.exclude)
+            if self.target.kind == "home" and o.name.lower() in (".ssh", ".gnupg"):
+                _make_private(dst)
+            msgs.append(f"{o.windows_path or o.name}: {_summary(c, '')}")
+        if not msgs:
+            return None
+        where = self.target.other(self.user.name, "profile")
+        return "; ".join(msgs) + (f" → {where}" if self.target.kind == "home" else "")
 
     def _do_browsers(self, cat: str) -> Optional[str]:
         msgs = []
@@ -562,8 +902,8 @@ class Migration:
             for w in profiles:
                 self.copier.copy_one(w.source, os.path.join(dst, os.path.basename(w.source)))
                 os.chmod(os.path.join(dst, os.path.basename(w.source)), stat.S_IRUSR | stat.S_IWUSR)
-            if self.sel.delete_wifi_export:
-                self._delete_exports(profiles)
+            if self.sel.delete_wifi_export:   # deleted at the end, once the bundle is safely written
+                self._wifi_done = list(profiles)
             ok = sum(1 for w in profiles if w.supported)
             return f"{plural(len(profiles), 'Wi-Fi network')} saved; {ok} can be added when you import the bundle."
         results = wifi_mod.import_profiles(profiles, self.wifi_runner)
@@ -608,14 +948,16 @@ class Migration:
         n = sum(1 for a in shown if apps_mod.installable(a) and (self.sel.apps is None or a.name in self.sel.apps))
         return f"{plural(len(shown), 'app')} listed in 'Your Windows apps.html'; install-apps.sh installs {n} of them."
 
+    def _steam_dir(self) -> str:
+        if self.target.kind == "bundle":
+            return os.path.join(self.target.user_dir(self.user.name), "steam")
+        return os.path.join(self.target.home, "SteamLibrary-from-Windows")
+
     def _do_steam(self, cat: str) -> Optional[str]:
         games = self.games()
         if not games:
             return None
-        if self.target.kind == "bundle":
-            lib = os.path.join(self.target.user_dir(self.user.name), "steam")
-        else:
-            lib = os.path.join(self.target.home, "SteamLibrary-from-Windows")
+        lib = self._steam_dir()
         apps_dir = os.path.join(lib, "steamapps")
         for g in games:
             self.progress.step = f"Steam: {g.name}"
@@ -645,7 +987,13 @@ class Migration:
                         users=[self._bundle_user] if self._bundle_user else [],
                         wifi=[replace(w, source=f"wifi/{os.path.basename(w.source)}") for w in self.wifi()]
                         if "wifi" in self.cats() else [])
-        data = {"format": BUNDLE_FORMAT, "version": 1, "complete": complete,
+        unfinished = [] if complete else [self.user.name]
+        if self._bundle_before:
+            # An earlier export into the same bundle: another account, or other categories.
+            unfinished += [n for n in _unfinished(self._bundle_before) if n not in unfinished and
+                           not (complete and n == self.user.name)]
+            inv = _merge(inventory_from_dict(self._bundle_before["inventory"]), inv, self.cats())
+        data = {"format": BUNDLE_FORMAT, "version": 1, "complete": not unfinished, "unfinished": unfinished,
                 "created": time.strftime("%Y-%m-%d %H:%M:%S"), "switchover": __version__,
                 "inventory": inv.to_dict()}
         tmp = os.path.join(self.target.root, BUNDLE_MANIFEST + ".tmp")
@@ -674,7 +1022,30 @@ def _summary(c: Dict[str, int], dst: str) -> str:
         parts.append(f"{c['online']} online-only skipped")
     if c["error"]:
         parts.append(f"{c['error']} failed")
-    return f"{', '.join(parts)} → {dst}"
+    return ", ".join(parts) + (f" → {dst}" if dst else "")
+
+
+def _left_out(what: str, s: Stats) -> List[str]:
+    out = []
+    if s.blocked:
+        out.append(f"{what}: {plural(s.blocked, 'file or folder')} in OneDrive can't be opened with this NTFS driver "
+                   "and will NOT be copied.")
+    if s.unreadable:
+        out.append(f"{what}: {s.unreadable} folders or files can't be read "
+                   "(no permission) and will be skipped. They'll be listed when it's done.")
+    if s.online_only:
+        out.append(f"{what}: {s.online_only} files are online-only (in the cloud, not on this PC) and won't be copied.")
+    return out
+
+
+def _make_private(folder: str) -> None:
+    """SSH and GPG refuse keys that other users of the PC could read."""
+    for d, _folders, files in os.walk(folder):
+        for path, mode in [(d, 0o700)] + [(os.path.join(d, f), 0o600) for f in files]:
+            try:
+                os.chmod(path, mode)
+            except OSError:
+                pass
 
 
 def _existing_parent(path: str) -> Optional[str]:
@@ -698,6 +1069,48 @@ def _free_space(path: str) -> Optional[int]:
 
 
 # -- bundles as a source ---------------------------------------------------------------
+
+def _read_manifest(root: str) -> Optional[Dict[str, Any]]:
+    try:
+        with open(os.path.join(root, BUNDLE_MANIFEST), encoding="utf-8") as f:
+            data = json.load(f)
+        return data if data.get("format") == BUNDLE_FORMAT and data.get("inventory") else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def _unfinished(manifest: Dict[str, Any]) -> List[str]:
+    if "unfinished" in manifest:
+        return list(manifest["unfinished"])
+    if manifest.get("complete"):
+        return []
+    return [u.get("name", "") for u in manifest["inventory"].get("users") or []]
+
+
+def _merge(old: Inventory, new: Inventory, cats: List[str]) -> Inventory:
+    """new, plus whatever old has that this export didn't touch."""
+    def join(before: list, after: list, key: str) -> list:
+        have = {getattr(x, key) for x in after}
+        return [x for x in before if getattr(x, key) not in have] + after
+    if "settings" not in cats:
+        new.windows = replace(new.windows, timezone=old.windows.timezone, timezone_windows=old.windows.timezone_windows)
+    new.wifi = join(old.wifi, new.wifi, "source")
+    for u in new.users:
+        o = next((x for x in old.users if x.name == u.name), None)
+        if o is None:
+            continue
+        u.folders = {**o.folders, **u.folders}
+        u.other = join(o.other, u.other, "id")
+        u.browsers = join(o.browsers, u.browsers, "id")
+        u.fonts = join(o.fonts, u.fonts, "name")
+        u.steam = join(o.steam, u.steam, "appid")
+        if "apps" not in cats:
+            u.apps = o.apps
+        if "settings" not in cats:
+            u.settings = o.settings
+    new.users = join(old.users, new.users, "name")
+    return new
+
 
 def is_bundle(path: str) -> bool:
     return os.path.isfile(os.path.join(path, BUNDLE_MANIFEST))
@@ -730,6 +1143,11 @@ def load_bundle(path: str) -> Inventory:
         for name in ([b.dirname for b in u.browsers] + [x.name for x in u.fonts]
                      + [g.installdir for g in u.steam]):
             safe_component(name)
+        for o in u.other:
+            o.path = absp(o.path)
+            o.exclude = []
+            if not o.loose:
+                safe_component(o.name)
         for b in u.browsers:
             b.path = absp(b.path)
         for fnt in u.fonts:
@@ -741,5 +1159,7 @@ def load_bundle(path: str) -> Inventory:
     for w in inv.wifi:
         w.source = absp(w.source)
     if not data.get("complete"):
-        inv.warnings.append("This bundle wasn't finished (the export was stopped or failed). Some files may be missing.")
+        who = ", ".join(_unfinished(data))
+        inv.warnings.append(f"This bundle wasn't finished{' for ' + who if who else ''} (the export was stopped or failed). "
+                            "Some files may be missing.")
     return inv
