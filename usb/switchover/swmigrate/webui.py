@@ -50,6 +50,7 @@ class AppState:
     def env(self) -> Dict[str, Any]:
         exports = load_exports(self.wifi_dir)
         return {"version": __version__, "user": os.environ.get("USER", ""), "home": self.home,
+                "media": disks.media_folder(os.environ.get("USER") or "you"),
                 "desktop": detect_desktop(), "live": self.live, "wifi_dir": self.wifi_dir,
                 "wifi_exports": len(exports), "categories": CATEGORIES, "labels": LABELS,
                 "default_off": sorted(DEFAULT_OFF)}

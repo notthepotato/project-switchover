@@ -5,6 +5,10 @@
 3. Restart to the stick.
 
 New in this version (update sticks you already made: run Setup, pick the stick, and keep what's on it):
+- Saving a bundle to an NTFS drive from the stick's Kubuntu works. Looking for Windows left that drive open read-only.
+- Switchover refuses to save a bundle in the memory of a system that runs from the stick, where a restart would wipe it.
+
+New in 0.3.2:
 - Restarting after installing Kubuntu no longer hangs on a black screen.
 - The stick opens while Kubuntu runs from it, so Switchover can be started from there.
 - Switchover notices again that it's running from the stick. It didn't with new Kubuntu versions when Secure Boot was on, so it could have copied files to a home folder that's wiped at the next restart.

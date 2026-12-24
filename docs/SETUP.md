@@ -212,10 +212,11 @@ and `--dry-run` shows the plan without copying anything.
 
 1. **Prepare Windows** ([step 4](#4-prepare-windows)).
 2. **Start the PC from the stick** and use Kubuntu without installing it.
-3. **Plug in the second USB drive**, with enough free space for the bundle.
+3. **Plug in the second USB drive**, with enough free space for the bundle, and
+   open it in Dolphin.
 4. **Save a bundle.** Run Switchover, pick the Windows drive and what to
    bring, choose **Save a bundle**, and give it a new folder on that drive,
-   for example `/media/kubuntu/MyDrive/switchover-bundle`. ("Into this Linux
+   for example `/run/media/kubuntu/MyDrive/switchover-bundle`. ("Into this Linux
    account" is blocked here, because a live session's home folder is wiped
    when you restart.)
 5. **Check the bundle.** Switchover reads it back by itself and says whether

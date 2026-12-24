@@ -313,6 +313,18 @@ class Copying(Base):
         self.assertFalse(plan["ok"])
         self.assertIn("live session", plan["problems"][0])
 
+    def test_bundle_in_memory_or_on_read_only_drive_refused(self):
+        def plan(live):
+            return self.migration(self.scan(), target=migrate.BundleTarget(os.path.join(self.tmp, "b")), live=live).plan()
+        for kind in ("overlay", "tmpfs"):
+            with mock.patch.object(migrate, "filesystem_type", lambda p: kind):
+                self.assertIn("only exists in memory", " ".join(plan(True)["problems"]))
+                self.assertTrue(plan(False)["ok"])
+        with mock.patch.object(migrate, "filesystem_type", lambda p: "ntfs"):
+            self.assertTrue(plan(True)["ok"])
+            with mock.patch.object(migrate, "is_read_only_mount", lambda p: True):
+                self.assertIn("read-only", " ".join(plan(True)["problems"]))
+
     def test_destination_inside_windows_refused(self):
         m = self.migration(self.scan(), target=migrate.BundleTarget(os.path.join(self.win, "bundle")))
         self.assertFalse(m.plan()["ok"])
@@ -909,6 +921,23 @@ class Disks(unittest.TestCase):
         self.assertEqual(parts["/dev/sda4"].unlocked_as, "/dev/dm-0")
         self.assertEqual(parts["/dev/sda4"].mountpoint, "/media/u/Data")
         self.assertTrue(parts["/dev/sda5"].locked)
+
+    def test_other_drives_are_closed_again(self):
+        """A drive that isn't Windows may be where the bundle goes, so it can't stay open read-only."""
+        calls = []
+
+        def run(cmd):
+            calls.append(cmd)
+            return (0, "Unmounted") if cmd[:2] == ["udisksctl", "unmount"] else self.runner(cmd)
+        with mock.patch.object(disks, "is_windows_root", lambda p: False):
+            parts = {p.device: p for p in disks.find_windows(run)}
+        self.assertEqual([c for c in calls if "unmount" in c], [["udisksctl", "unmount", "-b", "/dev/sda3"]])
+        self.assertIsNone(parts["/dev/sda3"].mountpoint)
+        self.assertEqual(parts["/dev/sda4"].mountpoint, "/media/u/Data")   # it was open already
+        calls.clear()
+        with mock.patch.object(disks, "is_windows_root", lambda p: True):
+            disks.find_windows(run)
+        self.assertFalse([c for c in calls if "unmount" in c])
 
     def test_mount_messages(self):
         self.assertEqual(disks.mount_readonly("/dev/x", lambda c: (0, "Mounted /dev/x at /media/u/W.\n")), ("/media/u/W", ""))

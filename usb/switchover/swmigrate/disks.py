@@ -172,11 +172,24 @@ def find_windows(run: Runner = default_runner, mount: bool = True) -> List[Parti
         if p.locked:
             continue
         dev = p.unlocked_as or p.device
+        was_open = p.mountpoint is not None
         if mount:
             p.mountpoint, p.error = open_windows(dev, p.mountpoint, run)
         if p.mountpoint:
             p.windows = is_windows_root(p.mountpoint)
+            if mount and not was_open and not p.windows:
+                # Close it again: it may be where the bundle should go, and we opened it read-only
+                if run(["udisksctl", "unmount", "-b", dev])[0] == 0:
+                    p.mountpoint = None
     return parts
+
+
+def media_folder(user: str) -> str:
+    """Where the file manager opens drives: /media, or /run/media on newer systems."""
+    for base in ("/run/media", "/media"):
+        if os.path.isdir(os.path.join(base, user)):
+            return os.path.join(base, user)
+    return os.path.join("/run/media" if os.path.isdir("/run/media") else "/media", user)
 
 
 def is_read_only_mount(path: str) -> Optional[bool]:

@@ -27,6 +27,7 @@ from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import __version__, apps as apps_mod, browsers, wifi as wifi_mod
+from .disks import is_read_only_mount
 from .fsutil import Flusher, filesystem_type, human, is_junk, is_within, plural, walk_files
 from .linuxenv import SettingsApplier, guess_image_ext, is_live_session, xdg_dirs
 from .model import (CATEGORIES, FOLDER_CATEGORIES, LABELS, BrowserProfile, Inventory, OtherFolder, Selection,
@@ -38,6 +39,7 @@ FLUSH_EVERY = 256 * CHUNK      # so that "copied" on the progress bar means abou
 BUNDLE_MANIFEST = "switchover-bundle.json"
 BUNDLE_CHECKSUMS = "switchover-checksums.sha256"   # sha256sum -c can read it too
 FAT32_MAX = 4 * 1024 ** 3 - 1
+IN_MEMORY = ("overlay", "tmpfs", "ramfs", "aufs")   # file systems of a live session itself
 OTHER_WHERE = {"profile": "", "drive": "Drive", "shared": "Shared"}
 BUNDLE_FORMAT = "switchover-bundle"
 HOME_MARGIN = 1024 ** 3        # keep 1 GB free in the Linux home
@@ -614,6 +616,15 @@ class Migration:
             problems.append("The destination is inside the Windows drive. Pick somewhere else.")
         elif self.target.kind == "bundle":
             probe = _existing_parent(root)
+            if probe and self.live and filesystem_type(probe) in IN_MEMORY:
+                problems.append(f"{probe} isn't on a drive: in a live session it only exists in memory, and is wiped "
+                                "when you restart. Open a USB drive in the file manager, and use its folder.")
+            elif probe and is_read_only_mount(probe):
+                problems.append(f"The drive at {probe} is open read-only. Eject it, plug it in again and open it in the "
+                                "file manager. If that doesn't help, have Windows check it for errors.")
+            elif probe and not os.access(probe, os.W_OK):
+                problems.append(f"{probe} can't be written to. If the bundle should go on another drive, open that "
+                                "in the file manager first.")
             try:
                 # only meaningful when Windows is its own mounted partition
                 if probe and os.path.ismount(self.inv.root) and os.stat(probe).st_dev == os.stat(self.inv.root).st_dev:

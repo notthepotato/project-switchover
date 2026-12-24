@@ -142,7 +142,7 @@ function currentUser() { return S.inv.users.find(u => u.name === S.user); }
 async function findScreen() {
   const list = h("div", {}, spinner("Looking for Windows on this computer..."));
   const boot = h("div");
-  const pathInput = h("input", { type: "text", placeholder: "/media/" + (S.env.user || "you") + "/USB/switchover-bundle" });
+  const pathInput = h("input", { type: "text", placeholder: S.env.media + "/USB/switchover-bundle" });
   const openErr = h("div");
   show(0,
     h("h1", {}, "Where's Windows?"),
@@ -153,7 +153,7 @@ async function findScreen() {
     S.env.wifi_exports ? note("info", `Found ${S.env.wifi_exports} Wi-Fi networks exported from Windows on this stick.`) : null,
     list,
     h("h2", {}, "Or open a folder"),
-    h("p", { class: "sub" }, "A Switchover bundle you saved earlier, or a Windows drive that's already open."),
+    h("p", { class: "sub" }, "A Switchover bundle you saved earlier, or a Windows drive. Open the drive in the file manager first."),
     h("div", { class: "row" }, pathInput,
       h("button", { onclick: async () => {
         openErr.replaceChildren();
@@ -199,7 +199,7 @@ function diskCard(p, list) {
       } }, "Unlock")), err);
   }
   const status = p.windows ? h("span", { class: "badge" }, "Windows")
-    : h("span", { class: "badge grey" }, p.mountpoint ? "Not Windows" : "Couldn't open");
+    : h("span", { class: "badge grey" }, p.error ? "Couldn't open" : "Not Windows");
   return h("div", { class: "card" },
     h("div", { class: "row" },
       h("div", { class: "grow" }, h("b", {}, name), h("div", { class: "muted small" }, meta)),
@@ -420,7 +420,7 @@ function whereScreen() {
   if (!S.sel.categories.length) { alert("Pick at least one thing to bring."); return; }
   if (S.env.live && S.target.kind === "home") S.target.kind = "bundle";
   const planBox = h("div");
-  const path = h("input", { type: "text", value: S.target.path, placeholder: "/media/" + (S.env.user || "you") + "/USB/switchover-bundle",
+  const path = h("input", { type: "text", value: S.target.path, placeholder: S.env.media + "/USB/switchover-bundle",
     oninput: e => { S.target.path = e.target.value; schedulePlan(planBox, start); } });
   const start = h("button", { class: "primary", disabled: true, onclick: begin }, "Start copying");
   const homeCard = h("div", { class: "card choice " + (S.env.live ? "off" : "") + (S.target.kind === "home" ? " on" : ""),
@@ -432,7 +432,8 @@ function whereScreen() {
     onclick: e => { if (e.target !== path && S.target.kind !== "bundle") { S.target.kind = "bundle"; whereScreen(); } } },
     h("b", {}, "Save a bundle"), h("div", { class: "muted small" },
       "Copies everything into one folder, for example on a USB drive. Use this before erasing Windows: ",
-      "install Linux, then run Switchover and open the bundle."),
+      "install Linux, then run Switchover and open the bundle. ",
+      "Open the drive in the file manager first, then type where the bundle should go."),
     S.target.kind === "bundle" ? h("div", { style: "margin-top:8px" }, h("div", { class: "row" }, path),
       h("label", { class: "row small", style: "margin-top:8px" }, h("input", { type: "checkbox", checked: S.sel.check,
         onchange: e => { S.sel.check = e.target.checked; } }),

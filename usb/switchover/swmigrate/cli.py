@@ -259,7 +259,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         if not parts:
             print("No NTFS or BitLocker partitions found.")
         for p in parts:
-            state = ("Windows" if p.windows else "not Windows") if p.mountpoint else ("locked (BitLocker)" if p.locked else p.error or "not opened")
+            state = "Windows" if p.windows else "locked (BitLocker)" if p.locked else p.error or "not Windows"
             print(f"{p.device:16} {human(p.size):>9}  {p.label or '-':16} {p.model[:24]:24} {state}"
                   + (f"  at {p.mountpoint}" if p.mountpoint else ""))
         return 0
