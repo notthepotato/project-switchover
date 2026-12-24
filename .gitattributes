@@ -1,0 +1,3 @@
+# cmd.exe can miss "goto" labels in files with Unix line ends
+*.bat text eol=crlf
+*.sh text eol=lf
