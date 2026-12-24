@@ -92,7 +92,7 @@ class PickerUI(unittest.TestCase):
             # a wrong BitLocker key shows the error
             page.get_by_placeholder("BitLocker recovery key (48 digits)").fill("111111-222222")
             page.get_by_role("button", name="Unlock").click()
-            page.get_by_text("wrong passphrase").wait_for()
+            page.get_by_text("That isn't this drive's key").wait_for()
             self.shot(page, "1-find")
 
             page.get_by_role("button", name="Use this").click()
