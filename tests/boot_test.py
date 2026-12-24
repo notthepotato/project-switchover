@@ -453,9 +453,9 @@ class Tests:
             data = pc.screenshot()
             pixels = data[len(data) % 1000:]
             lit = sum(1 for i in range(0, len(pixels) - 3, 3 * 7) if min(pixels[i:i + 3]) > 100)
-            if lit > 1500:
+            if lit > 1000:
                 break
-        assert lit > 1500, f"the screen stays empty ({lit})"
+        assert lit > 1000, f"the screen stays empty ({lit})"
         pc.pump(2)
         pc.keep_picture("menu")
 

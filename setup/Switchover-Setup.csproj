@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- One EXE for Windows 10 and 11, with nothing to install: .NET Framework 4.7.2 or later
+       is part of Windows. Build it with build.sh, which makes the files it carries. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net472</TargetFramework>
+    <AssemblyName>Switchover-Setup</AssemblyName>
+    <RootNamespace>Switchover</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <Version>0.3.0</Version>
+    <Product>Switchover</Product>
+    <AssemblyTitle>Switchover Setup</AssemblyTitle>
+    <Company>notthepotato</Company>
+    <Copyright>GPL-3.0-or-later</Copyright>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <DebugType>none</DebugType>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Platforms>AnyCPU</Platforms>
+    <Prefer32Bit>false</Prefer32Bit>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Management" />
+    <Reference Include="System.IO.Compression" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <EmbeddedResource Include="payload/usb.zip" LogicalName="usb.zip" />
+    <EmbeddedResource Include="payload/efi.img.gz" LogicalName="efi.img.gz" />
+  </ItemGroup>
+</Project>
