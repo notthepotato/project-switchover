@@ -359,6 +359,107 @@ class Bundles(Base):
             self.assertTrue(os.path.exists(H(*rel)), rel)
         self.assertTrue(any("con-name HomeNet" in " ".join(c) for c in rec.cmds))
 
+    def test_chrome_shows_every_profile(self):
+        ud = "Users/Alex/AppData/Local/Google/Chrome/User Data"
+        put(self.win, f"{ud}/Profile 1/Bookmarks", '{"roots": {}}')
+        put(self.win, f"{ud}/Local State", json.dumps({"profile": {"info_cache": {
+            "Default": {"name": "Personal"}, "Profile 1": {"name": "School"}}}}))
+        chrome = os.path.join(self.home, ".config", "google-chrome")
+        put(chrome, "Default/Bookmarks", "")              # an earlier run was stopped here
+        sel = Selection(user="Alex", categories=["browsers"])
+        self.assertEqual(self.migration(self.scan(), sel).run().phase, "done")
+        self.assertTrue(os.path.isfile(os.path.join(chrome, "Default", "History")))
+        with open(os.path.join(chrome, "Local State")) as f:
+            profile = json.load(f)["profile"]
+        self.assertEqual({k: v["name"] for k, v in profile["info_cache"].items()}, {"Default": "Personal", "Profile 1": "School"})
+        self.assertEqual(profile["last_used"], "Default")
+
+    def test_a_used_chrome_is_left_alone(self):
+        chrome = os.path.join(self.home, ".config", "google-chrome")
+        put(chrome, "Profile 3/Preferences", "{}")
+        put(chrome, "Local State", "{}")
+        p = self.migration(self.scan(), Selection(user="Alex", categories=["browsers"])).run()
+        self.assertIn("already been used here", p.results[0]["message"])
+        self.assertEqual(sorted(os.listdir(chrome)), ["Local State", "Profile 3"])
+        with open(os.path.join(chrome, "Local State")) as f:
+            self.assertEqual(f.read(), "{}")
+
+    def test_opera_new_layout_and_gx(self):
+        top = "Users/Alex/AppData/Roaming/Opera Software"
+        bm = json.dumps({"roots": {"bookmark_bar": {"children": [{"type": "url", "name": "x", "url": "https://x.example"}]}}})
+        put(self.win, f"{top}/Opera Stable/Default/Bookmarks", bm)
+        put(self.win, f"{top}/Opera GX Stable/Bookmarks", bm)
+        inv = self.scan()
+        ids = {b.id: b for b in inv.user("Alex").browsers}
+        self.assertEqual(ids["opera:Opera Stable"].bookmarks, 1)
+        self.assertEqual(ids["operagx:Opera GX Stable"].bookmarks, 1)
+        p = self.migration(inv, Selection(user="Alex", categories=["browsers"], browsers=list(ids))).run()
+        self.assertTrue(os.path.isfile(os.path.join(self.home, ".config", "opera", "Bookmarks")))
+        self.assertIn("doesn't run on Linux", p.results[0]["message"])
+        self.assertTrue(os.path.isfile(os.path.join(p.report_dir, "Bookmarks - Opera GX - Opera GX.html")))
+
+    def test_one_damaged_program_does_not_stop_the_scan(self):
+        put(self.win, "Users/Alex/AppData/Local/Google/Chrome/User Data/Local State", "[1]")
+        u = self.scan().user("Alex")
+        self.assertEqual(u.browsers, [])
+        self.assertTrue(any("browsers couldn't be read" in n for n in u.notes), u.notes)
+        self.assertTrue(u.steam and u.fonts and u.folders["documents"].stats.files)
+
+    def test_a_drive_that_fails_inside_a_folder(self):
+        docs = os.path.join(self.win, "Users", "Alex", "OneDrive", "Documents")
+        real = os.scandir
+
+        class Failing:
+            def __init__(self, path):
+                self.it = real(path)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                self.it.close()
+
+            def __next__(self):
+                raise OSError(5, "Input/output error")
+
+        errors = []
+        with mock.patch.object(fsutil.os, "scandir", lambda p: Failing(p) if p == docs else real(p)):
+            files = [rel for _p, rel, _s, kind in fsutil.walk_files(os.path.dirname(docs), (), lambda p, e: errors.append(p))
+                     if kind == "file"]
+        self.assertEqual(errors, [docs])
+        self.assertIn("Shared/photo.png", files)
+
+    def test_a_font_that_disappears_does_not_stop_the_others(self):
+        put(self.win, "Users/Alex/AppData/Local/Microsoft/Windows/Fonts/Another.ttf", b"\x00\x01\x00\x00")
+        inv = self.scan()
+        os.unlink(os.path.join(self.win, "Users/Alex/AppData/Local/Microsoft/Windows/Fonts/Another.ttf"))
+        p = self.migration(inv, Selection(user="Alex", categories=["fonts"])).run()
+        self.assertEqual((p.phase, p.error_count), ("done", 1))
+        self.assertTrue(os.path.isfile(os.path.join(self.home, ".local/share/fonts/From Windows/CoolFont.ttf")))
+
+    def test_unfinished_files_in_a_bundle_are_not_imported(self):
+        bundle = os.path.join(self.tmp, "cut-off")
+        self.migration(self.scan(), Selection(user="Alex", categories=["pictures"]), target=migrate.BundleTarget(bundle)).run()
+        put(bundle, "users/Alex/folders/pictures/.switchover-0123456789ab.part", b"half a picture")
+        self.migration(migrate.load_bundle(bundle), Selection(categories=["pictures"])).run()
+        self.assertTrue(os.path.isfile(os.path.join(self.home, "Pictures", "Trips", "beach.jpg")))
+        self.assertEqual([n for n in os.listdir(os.path.join(self.home, "Pictures")) if n.startswith(".")], [])
+
+    def test_stopped_right_after_a_rename(self):
+        """The file has its final name and time at once, so a rerun doesn't keep it twice."""
+        sel = Selection(user="Alex", categories=["videos"])
+        real, seen = os.replace, []
+
+        def replace(a, b):
+            if b.endswith("clip.mp4"):
+                seen.append(os.stat(a).st_mtime)
+            real(a, b)
+        src = os.path.join(self.win, "Users", "Alex", "Videos", "clip.mp4")
+        os.utime(src, (1e9, 1e9))
+        with mock.patch.object(migrate.os, "replace", replace):
+            self.migration(self.scan(), sel).run()
+        self.assertEqual(seen, [1e9])
+
     def test_bundle_holds_only_what_was_picked(self):
         bundle = os.path.join(self.tmp, "only-pictures")
         self.migration(self.scan(), Selection(user="Alex", categories=["pictures"]),
@@ -723,6 +824,20 @@ class Pieces(unittest.TestCase):
             {"type": "url", "name": "A", "url": "https://a.example", "date_added": "13300000000000000"}]}}})
         self.assertIn("<!DOCTYPE NETSCAPE-Bookmark-file-1>", html)
         self.assertIn('ADD_DATE="1655526400"', html)
+
+    def test_firefox_goes_where_firefox_looks(self):
+        home = tempfile.mkdtemp()
+        with mock.patch.dict(os.environ), mock.patch.object(browsers.os.path, "exists",
+                                                            lambda p, real=os.path.exists: p != "/snap/bin/firefox" and real(p)):
+            os.environ.pop("XDG_CONFIG_HOME", None)
+            self.assertEqual(browsers.firefox_linux_base(home), os.path.join(home, ".mozilla", "firefox"))
+            os.makedirs(os.path.join(home, ".mozilla", "extensions"))    # Firefox 147 makes this one anyway
+            new = os.path.join(home, ".config", "mozilla", "firefox")
+            put(new, "profiles.ini", "[Profile0]\n")
+            self.assertEqual(browsers.firefox_linux_base(home), new)
+            old = os.path.join(home, ".mozilla", "firefox")
+            put(old, "profiles.ini", "[Profile0]\n")
+            self.assertEqual(browsers.firefox_linux_base(home), old)
 
     def test_firefox_register_keeps_existing_profiles(self):
         base = tempfile.mkdtemp()

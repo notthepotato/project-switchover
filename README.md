@@ -5,7 +5,7 @@ A USB stick that moves you from Windows to Linux without losing your stuff.
 Switchover brings over:
 - your **files**: Desktop, Documents, Downloads, Music, Pictures, Videos and OneDrive, following folders you moved
 - **everything else that looks like yours**: folders such as `C:\Projects` or *Saved Games* that are easy to forget
-- **browsers**: the whole Firefox profile; bookmarks and history from Chrome, Edge, Brave, Vivaldi and Opera
+- **browsers**: the whole Firefox profile; bookmarks and history from Chrome, Edge, Brave, Vivaldi and Opera (Opera GX as a bookmarks file)
 - **Wi-Fi networks** with their passwords
 - **settings**: wallpaper, dark mode, time zone and keyboard layouts
 - **fonts** you installed yourself

@@ -33,7 +33,10 @@ CHROMIUM_WINDOWS = {
     "vivaldi": "AppData/Local/Vivaldi/User Data",
     "chromium": "AppData/Local/Chromium/User Data",
 }
-OPERA_WINDOWS = "AppData/Roaming/Opera Software/Opera Stable"
+OPERA_WINDOWS = {
+    "opera": "AppData/Roaming/Opera Software/Opera Stable",
+    "operagx": "AppData/Roaming/Opera Software/Opera GX Stable",
+}
 FIREFOX_WINDOWS = "AppData/Roaming/Mozilla/Firefox"
 
 # browser -> its config folder on Linux (native packages / Flathub)
@@ -46,7 +49,7 @@ CHROMIUM_LINUX = {
     "opera": [".config/opera", ".var/app/com.opera.Opera/config/opera"],
 }
 NICE = {"firefox": "Firefox", "chrome": "Google Chrome", "edge": "Microsoft Edge", "brave": "Brave",
-        "vivaldi": "Vivaldi", "chromium": "Chromium", "opera": "Opera"}
+        "vivaldi": "Vivaldi", "chromium": "Chromium", "opera": "Opera", "operagx": "Opera GX"}
 
 # Portable files in a Chromium profile (the rest is caches or Windows-encrypted)
 CHROMIUM_PORTABLE = ["Bookmarks", "History", "Favicons", "Top Sites", "Shortcuts"]
@@ -147,11 +150,19 @@ def scan_windows_profiles(profile_dir: str, with_sizes: bool = True) -> List[Bro
         ud = find_ci(profile_dir, rel)
         if ud and os.path.isdir(ud):
             found += _chromium_profiles(browser, ud)
-    opera = find_ci(profile_dir, OPERA_WINDOWS)
-    if opera and os.path.isdir(opera) and (find_ci(opera, "Bookmarks") or find_ci(opera, "History")):
-        bp = BrowserProfile(id="opera:Opera Stable", browser="opera", family="chromium", name="Opera",
-                            path=opera, dirname="Opera Stable", bookmarks=_count_bookmarks(find_ci(opera, "Bookmarks")))
-        bp.stats.bytes = sum(os.path.getsize(x) for x in (find_ci(opera, n) for n in CHROMIUM_PORTABLE) if x and os.path.isfile(x))
+    for browser, rel in OPERA_WINDOWS.items():
+        top = find_ci(profile_dir, rel)
+        # Newer versions keep the profile in a Default folder, older ones right here.
+        path = next((p for p in (find_ci(top, "Default"), top)
+                     if p and os.path.isdir(p) and (find_ci(p, "Bookmarks") or find_ci(p, "History"))), None)
+        if not path:
+            continue
+        dirname = os.path.basename(top)
+        bp = BrowserProfile(id=f"{browser}:{dirname}", browser=browser, family="chromium", name=NICE[browser],
+                            path=path, dirname=dirname, bookmarks=_count_bookmarks(find_ci(path, "Bookmarks")))
+        files = [x for x in (find_ci(path, n) for n in CHROMIUM_PORTABLE) if x and os.path.isfile(x)]
+        bp.stats.bytes = sum(os.path.getsize(x) for x in files)
+        bp.stats.files = len(files)
         found.append(bp)
     return found
 
@@ -201,7 +212,15 @@ def firefox_linux_base(home: str) -> str:
     snap = os.path.join(home, "snap", "firefox", "common", ".mozilla", "firefox")
     if os.path.isdir(os.path.dirname(snap)) or os.path.exists("/snap/bin/firefox"):
         return snap
-    return os.path.join(home, ".mozilla", "firefox")
+    # Since version 147 a new Firefox keeps its profiles in .config, but goes on using .mozilla where that
+    # exists. Making a new .mozilla would hide the profile somebody already has.
+    flatpak = os.path.join(home, ".var", "app", "org.mozilla.firefox")
+    usual = os.path.join(home, ".mozilla", "firefox")
+    for base in (usual, os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config"), "mozilla", "firefox"),
+                 os.path.join(flatpak, ".mozilla", "firefox"), os.path.join(flatpak, "config", "mozilla", "firefox")):
+        if os.path.exists(os.path.join(base, "profiles.ini")):
+            return base
+    return usual
 
 
 def firefox_running() -> bool:
@@ -265,14 +284,37 @@ def register_firefox_profile(base: str, profile_dirname: str, display_name: str)
             ic.write(f, space_around_delimiters=False)
 
 
+def register_chromium_profile(base: str, dirname: str, display_name: str) -> None:
+    """Chrome and its relatives only show the profiles listed in "Local State": without this, a profile
+    called "Profile 1" would be ignored. Only for a browser that has never been started here."""
+    path = os.path.join(base, "Local State")
+    state: Dict = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            state = json.load(f)
+    except (OSError, ValueError):
+        pass
+    profile = state.setdefault("profile", {})
+    profile.setdefault("info_cache", {}).setdefault(dirname, {"name": display_name})
+    profile.setdefault("last_used", dirname)
+    os.makedirs(base, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(state, f)
+
+
 def chromium_linux_profile_dir(browser: str, home: str, dirname: str) -> Tuple[str, bool]:
     """Where a Chromium-family profile goes on Linux, and whether it's safe to
-    fill (only if the browser hasn't made that profile itself yet)."""
+    fill (only if the browser hasn't been started here yet)."""
     candidates = [os.path.join(home, c) for c in CHROMIUM_LINUX.get(browser, [])]
     base = next((c for c in candidates if os.path.isdir(c)), candidates[0] if candidates else None)
     if base is None:
         return "", False
     # Opera keeps its single profile directly in its config folder
     target = base if browser == "opera" else os.path.join(base, dirname)
-    has_data = any(os.path.exists(os.path.join(target, n)) for n in ("Bookmarks", "History", "Preferences"))
-    return target, not has_data
+    # Every profile gets a Preferences file the first time it's opened. Bookmarks without one are ours,
+    # from a run that was stopped.
+    try:
+        used = any(os.path.exists(os.path.join(base, d, "Preferences")) for d in ["."] + os.listdir(base))
+    except OSError:
+        used = False
+    return target, not used

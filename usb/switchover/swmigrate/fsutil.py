@@ -18,6 +18,8 @@ SKIP_NAMES = {
     "$recycle.bin", "system volume information", ".ds_store",
 }
 SKIP_SUFFIXES = (".lnk",)      # Windows shortcuts don't work on Linux
+# What the copier calls a file it's still writing. One is left in a bundle when its drive is unplugged.
+UNFINISHED = re.compile(r"^\.switchover-[0-9a-f]{12}\.part$")
 
 # Cloud "online-only" placeholders (OneDrive Files On-Demand) take no disk
 # space. Tiny files can legitimately take no clusters on NTFS (stored in the
@@ -37,7 +39,7 @@ def is_junk(name: str, is_dir: bool) -> bool:
     low = name.lower()
     if low in SKIP_NAMES:
         return True
-    if not is_dir and (name.startswith("~$") or low.endswith(SKIP_SUFFIXES)):
+    if not is_dir and (name.startswith("~$") or low.endswith(SKIP_SUFFIXES) or UNFINISHED.match(name)):
         return True
     return False
 
@@ -160,7 +162,15 @@ def walk_files(root: str, exclude: Iterable[str] = (),
                 on_error(d, e)
             continue
         with it:
-            for e in it:
+            while True:
+                try:
+                    e = next(it, None)
+                except OSError as err:     # a failing drive can stop in the middle of a folder
+                    if on_error:
+                        on_error(d, err)
+                    break
+                if e is None:
+                    break
                 p = e.path
                 if os.path.normpath(p) in excl:
                     continue

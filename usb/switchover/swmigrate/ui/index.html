@@ -404,7 +404,7 @@ function catRow(c, u) {
 }
 
 function browserName(b) {
-  return { firefox: "Firefox", chrome: "Chrome", edge: "Edge", brave: "Brave", vivaldi: "Vivaldi", chromium: "Chromium", opera: "Opera" }[b] || b;
+  return { firefox: "Firefox", chrome: "Chrome", edge: "Edge", brave: "Brave", vivaldi: "Vivaldi", chromium: "Chromium", opera: "Opera", operagx: "Opera GX" }[b] || b;
 }
 function appHint(a) {
   if (a.status === "native") return a.flatpak ? "Linux version" : (a.url ? "Linux version (download)" : "Linux version");

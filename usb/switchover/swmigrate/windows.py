@@ -212,6 +212,14 @@ def _user(name: str, profile: str, sid: str, drive: WindowsDrive, software: Opti
                                "settings were skipped. Files are unaffected.")
             return default
 
+    def look_for(what: str, fn, default):
+        """Damaged settings of one program mustn't stop everything else from being found."""
+        try:
+            return fn()
+        except Exception as e:
+            u.notes.append(f"{name}'s {what} couldn't be read ({e}), so they were skipped.")
+            return default
+
     win_profile = f"{drive.system_drive}:\\Users\\{name}"
     env = {"USERPROFILE": win_profile, "HOMEDRIVE": f"{drive.system_drive}:", "HOMEPATH": f"\\Users\\{name}"}
     try:
@@ -299,7 +307,7 @@ def _user(name: str, profile: str, sid: str, drive: WindowsDrive, software: Opti
 
         # -- browsers
         progress(f"Looking for {name}'s browsers")
-        u.browsers = browsers.scan_windows_profiles(profile, with_sizes)
+        u.browsers = look_for("browsers", lambda: browsers.scan_windows_profiles(profile, with_sizes), [])
 
         # -- Steam
         steam_path = reg(lambda: ntuser.value("Software\\Valve\\Steam", "SteamPath"))
@@ -308,7 +316,8 @@ def _user(name: str, profile: str, sid: str, drive: WindowsDrive, software: Opti
             steam_dir = find_ci(drive.root, "Program Files (x86)/Steam")
         if steam_dir:
             progress("Looking for Steam games")
-            u.steam = steam.scan_games(steam_dir, lambda p: drive.to_local(p, env), sizes=with_sizes)
+            u.steam = look_for("Steam games", lambda: steam.scan_games(
+                steam_dir, lambda p: drive.to_local(p, env), sizes=with_sizes), [])
 
         # -- apps
         try:
@@ -371,7 +380,13 @@ def _other_folders(u: WindowsUser, drive: WindowsDrive, with_sizes: bool, progre
         for name in names:
             low = name.lower()
             path = os.path.join(folder, name)
-            if low in skip or low.startswith("$") or not stat.S_ISDIR(os.lstat(path).st_mode):
+            if low in skip or low.startswith("$"):
+                continue
+            try:
+                if not stat.S_ISDIR(os.lstat(path).st_mode):
+                    continue
+            except OSError as e:
+                u.notes.append(f"{windows_folder}\\{name} can't be read ({e.strerror or e}), so it can't be copied.")
                 continue
             if where == "profile" and low.startswith("onedrive") and u.folders["onedrive"].path == path:
                 continue

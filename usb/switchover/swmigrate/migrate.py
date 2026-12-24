@@ -237,8 +237,9 @@ class Copier:
                         self.flusher.flush()
             if os.path.getsize(part) != st.st_size:
                 raise OSError(f"size mismatch after copy ({os.path.getsize(part)} != {st.st_size})")
+            # The time first: stopped in between, a rerun would see a different file and keep both.
+            os.utime(part, ns=(st.st_atime_ns, st.st_mtime_ns))
             os.replace(part, target)
-            os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns))
         except Cancelled:
             _unlink(part)
             raise
@@ -350,8 +351,12 @@ class Copier:
         return os.path.join(cur, fit_name(parts[-1]))
 
     def copy_one(self, src: str, dst: str) -> str:
-        st = os.stat(src)
         self.p.current = os.path.basename(src)
+        try:
+            st = os.stat(src)
+        except OSError as e:
+            self._err(f"{src}: {e.strerror or e}")
+            return "error"
         r = self.copy_file(src, os.path.join(os.path.dirname(dst), fit_name(os.path.basename(dst))), st)
         self.p.done_files += 1
         return r
@@ -833,12 +838,17 @@ class Migration:
             self._bundle_user.browsers.append(replace(b, path=_rel(dst, self.target.root)))
             return f"{nice} bookmarks and history saved."
         dst, safe = browsers.chromium_linux_profile_dir(b.browser, self.target.home, safe_component(b.dirname))
-        if dst and safe:
+        if not dst:
+            return (f"{nice} ({b.name}) doesn't run on Linux. Import '{html_name}' from Documents/Switchover "
+                    "in the browser you'll use instead.")
+        if safe:
             for n, p in files:
                 self.copier.copy_one(p, os.path.join(dst, n))
+            if b.browser != "opera":     # (it has just one profile)
+                browsers.register_chromium_profile(os.path.dirname(dst), os.path.basename(dst), b.name)
             return (f"{nice} ({b.name}): bookmarks and history are ready for when you install {nice}. "
                     f"Saved passwords need the export from Windows.")
-        return (f"{nice} already has a profile here, so it was left alone. Import "
+        return (f"{nice} has already been used here, so it was left alone. Import "
                 f"'{html_name}' from Documents/Switchover in its bookmarks manager.")
 
     def _do_fonts(self, cat: str) -> Optional[str]:
