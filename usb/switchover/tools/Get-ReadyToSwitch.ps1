@@ -64,7 +64,8 @@ try {
 Section 'Drive encryption (BitLocker)'
 $bl = $null
 try { $bl = Get-BitLockerVolume -MountPoint $SystemDrive -ErrorAction Stop } catch { $bl = $null }
-if ($bl -and "$($bl.ProtectionStatus)" -eq 'On') {
+# (A drive is still encrypted while its protection is paused.)
+if ($bl -and "$($bl.VolumeStatus)" -ne 'FullyDecrypted') {
     $rp = $bl.KeyProtector | Where-Object { "$($_.KeyProtectorType)" -eq 'RecoveryPassword' } | Select-Object -First 1
     Write-Host "Drive $SystemDrive is encrypted. Linux needs its recovery key to read it."
     if ($rp) {
@@ -82,14 +83,16 @@ if ($bl -and "$($bl.ProtectionStatus)" -eq 'On') {
         Write-Host "   manage-bde -protectors -add $SystemDrive -RecoveryPassword"
     }
     Write-Host ''
-    Write-Host 'If you set up dual boot, Windows may ask for this key once after the boot menu'
-    Write-Host 'changes. Pausing BitLocker until Windows next starts avoids that.'
-    if (Ask 'Pause BitLocker until Windows next starts?' 'Y') {
-        try {
-            Suspend-BitLocker -MountPoint $SystemDrive -RebootCount 1 | Out-Null
-            $Done.Add('BitLocker paused until Windows next starts')
-        } catch {
-            Write-Host "Couldn't pause BitLocker: $($_.Exception.Message)" -ForegroundColor Yellow
+    if ("$($bl.ProtectionStatus)" -ne 'On') { Write-Host 'BitLocker is paused at the moment.' } else {
+        Write-Host 'If you set up dual boot, Windows may ask for this key once after the boot menu'
+        Write-Host 'changes. Pausing BitLocker until Windows next starts avoids that.'
+        if (Ask 'Pause BitLocker until Windows next starts?' 'Y') {
+            try {
+                Suspend-BitLocker -MountPoint $SystemDrive -RebootCount 1 | Out-Null
+                $Done.Add('BitLocker paused until Windows next starts')
+            } catch {
+                Write-Host "Couldn't pause BitLocker: $($_.Exception.Message)" -ForegroundColor Yellow
+            }
         }
     }
 } elseif ($bl) {
