@@ -4,7 +4,8 @@
 #
 # boot-files.sh OUTPUT_FOLDER: makes what a stick needs to start.
 #
-#   efi.img      the stick's EFI partition (64 MB, FAT32), ready to be written
+#   efi.img      the start of the stick's EFI partition (FAT32, 1 GB). The rest of the
+#                partition is free space, which doesn't matter what's in it.
 #   unicode.pf2  the menu's font
 #
 # The programs on it are Ubuntu's own, unchanged: shim, signed by Microsoft, and
@@ -13,7 +14,7 @@
 # Ubuntu's archive and checked against the SHA-256 below.
 #
 # GRUB comes from Ubuntu 24.04 on purpose. From 26.04 on, Ubuntu's signed GRUB
-# can't read NTFS any more, and the menu and the ISOs are on an NTFS partition.
+# can't read NTFS any more, not even with Secure Boot off.
 # When Ubuntu releases a security update of either, put it here.
 #
 # Needs: curl dpkg mtools dosfstools
@@ -53,10 +54,15 @@ cp "$WORK/root/usr/lib/shim/mmx64.efi" "$efi/BOOT/mmx64.efi"
 cp "$WORK/root/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed" "$efi/BOOT/grubx64.efi"
 cp "$REPO/esp/EFI/ubuntu/grub.cfg" "$efi/ubuntu/grub.cfg"
 
-rm -f "$WORK/efi.img"
-truncate -s 64M "$WORK/efi.img"
+mkdir -p "$WORK/efi/switchover/isos"
+cp "$REPO/esp/switchover/menu.cfg" "$WORK/root/usr/share/grub/unicode.pf2" "$WORK/efi/switchover/"
+
+truncate -s 1G "$WORK/efi.img"
 mkfs.fat -F 32 -n SW-EFI "$WORK/efi.img" > /dev/null
-mcopy -s -i "$WORK/efi.img" "$efi" ::/
+mcopy -s -i "$WORK/efi.img" "$efi" "$WORK/efi/switchover" ::/
+# Files are put one after the other, so everything used is at the start
+if [ -n "$(tail -c +$((16 * 1024 * 1024 + 1)) "$WORK/efi.img" | tr -d '\0' | head -c 1)" ]; then die "efi.img is bigger than expected"; fi
+truncate -s 16M "$WORK/efi.img"
 mv "$WORK/efi.img" "$OUT/efi.img"
 cp "$WORK/root/usr/share/grub/unicode.pf2" "$OUT/unicode.pf2"
 echo "Made $OUT/efi.img and $OUT/unicode.pf2"

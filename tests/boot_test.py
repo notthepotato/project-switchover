@@ -16,7 +16,7 @@ example. It's changed, so give it a copy.
 
 Needs root (for loop devices) and, on Ubuntu:
     apt install qemu-system-x86 ovmf xorriso cpio busybox-static mtools \\
-        gdisk ntfs-3g dosfstools curl sbsigntool
+        gdisk ntfs-3g dosfstools curl sbsigntool mtools
     pip install pyte
 """
 
@@ -37,7 +37,7 @@ import pyte
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OVMF = "/usr/share/OVMF/"
-DOWN, ENTER, ESC = "\x1b[B", "\r", "\x1b"
+DOWN, HOME, ENTER, ESC = "\x1b[B", "\x01", "\r", "\x1b"    # Ctrl+A is "home" in GRUB
 FIRST = r"Tools  >"      # always in the menu
 
 INIT = """#!/bin/busybox sh
@@ -47,6 +47,10 @@ INIT = """#!/bin/busybox sh
 /bin/busybox sleep 1
 /bin/busybox poweroff -f
 """
+
+# The ISOs that are given to make-stick.sh (or to Switchover-Setup.exe), so that
+# they start with Secure Boot on. The others are just dropped in the ISO folder.
+PREPARED = ["kubuntu-24.04.1-desktop-amd64.iso", "linuxmint-22-cinnamon-64bit.iso", "unsigned.iso", "archlinux-2024.12.01-x86_64.iso"]
 
 # The "stick" is an image file, which lsblk doesn't take for a USB stick
 LSBLK = """#!/bin/bash
@@ -150,13 +154,13 @@ class Stick:
     def loop(self):
         return sh(["losetup", "-fP", "--show", self.image]).stdout.strip()
 
-    def build(self):
+    def build(self, isos):
         with open(self.image, "wb") as f:
-            f.truncate(2 * 1024 ** 3)
+            f.truncate(3 * 1024 ** 3)
         dev = self.loop()
         try:
             env = dict(os.environ, PATH=self.bin + ":" + os.environ["PATH"])
-            r = sh([os.path.join(REPO, "build", "make-stick.sh"), dev],
+            r = sh([os.path.join(REPO, "build", "make-stick.sh"), dev, *isos],
                    input=dev + "\n", env=env, check=False)
             with open(os.path.join(self.work, "make-stick.log"), "w") as f:
                 f.write(r.stdout + r.stderr)
@@ -310,6 +314,7 @@ class PC:
 
     def choose(self, title, many=40):
         """Moves to a menu entry (a pattern) like a person would, and opens it."""
+        self.key(HOME)
         seen = []
         for _ in range(many):
             now = self.selected()
@@ -462,15 +467,24 @@ class Tests:
     def test_secure_boot(self):
         """Secure Boot on: it just boots, with nothing to enroll. Unsigned kernels are still refused."""
         pc = self.pc(secure=True)
-        pc.choose(r"Kubuntu 24\.04\.1")
-        pc.wait("Try or Install Kubuntu")
-        pc.choose("Try or Install Kubuntu")
-        pc.started_with("iso-scan/filename=/ISO/kubuntu-24.04.1-desktop-amd64.iso")
+        assert "Arch" not in pc.text() and "Kubuntu 24.04.1 (safe graphics)" in pc.text(), pc.text()
+        pc.choose(r"Kubuntu 24\.04\.1$")
+        line = pc.started_with("iso-scan/filename=/ISO/kubuntu-24.04.1-desktop-amd64.iso", "--- quiet splash")
+        assert "nomodeset" not in line, line
         pc.close()
 
         pc = self.pc(secure=True)
-        pc.choose("unsigned.iso")
-        pc.wait("The kernel in this ISO was rejected")
+        pc.choose("linuxmint.*safe graphics")
+        pc.started_with("nomodeset", "boot=casper", "iso-scan/filename=/ISO/linuxmint-22-cinnamon-64bit.iso")
+        pc.close()
+
+        pc = self.pc(secure=True)
+        pc.choose("Is an ISO missing here")
+        pc.wait("Secure Boot is on")
+        self.back(pc)
+        pc.wait(FIRST, 20)
+        pc.choose("unsigned$")
+        pc.wait("bad shim signature|prohibited by secure boot|Press any key", 30)
 
 
 def main():
@@ -479,10 +493,11 @@ def main():
     ap.add_argument("--work", help="keep the stick and downloads here")
     ap.add_argument("--only", help="run only tests with this in their name")
     ap.add_argument("--reuse", action="store_true", help="use the stick that's already in --work")
-    ap.add_argument("--image", help="test this stick image instead of making one with make-stick.sh")
+    ap.add_argument("--image", metavar="FILE", help="test this stick image instead of making one with make-stick.sh")
+    ap.add_argument("--make-isos", metavar="DIR", help="only make the test ISOs")
     ap.add_argument("--shots", help="save screenshots here")
     args = ap.parse_args()
-    if os.geteuid() != 0:
+    if os.geteuid() != 0 and not args.make_isos:
         sys.exit("Run it with sudo: it needs loop devices.")
     work = os.path.abspath(args.work or tempfile.mkdtemp(prefix="switchover-boot-"))
     os.makedirs(work, exist_ok=True)
@@ -495,11 +510,13 @@ def main():
         unsigned = os.path.join(work, "vmlinuz-unsigned")
         shutil.copy(kernel, unsigned)
         sh(["sbattach", "--remove", unsigned])
-        if not args.image:
-            stick.build()
-            print("ok    make-stick.sh makes a stick", flush=True)
-        isos = os.path.join(work, "isos")
+        isos = os.path.abspath(args.make_isos or os.path.join(work, "isos"))
         make_isos(isos, kernel, unsigned, initrd)
+        if args.make_isos:
+            return
+        if not args.image:
+            stick.build([os.path.join(isos, n) for n in PREPARED])
+            print("ok    make-stick.sh makes a stick", flush=True)
         stick.edit(lambda d: shutil.copytree(isos, os.path.join(d, "ISO"), dirs_exist_ok=True))
     tests = Tests(stick, args.shots)
     names = sorted(n for n in dir(tests) if n.startswith("test_") and (not args.only or args.only in n))
@@ -511,6 +528,9 @@ def main():
             if os.path.exists(path + ("" if not on else ".off")):
                 os.rename(*((path + ".off", path) if on else (path, path + ".off")))
         stick.edit(change)
+        if not on:
+            start = int(re.search(r"First sector: (\d+)", sh(["sgdisk", "-i", "2", stick.image]).stdout).group(1))
+            sh(["mdel", "-i", f"{stick.image}@@{start * 512}", "::/switchover/unicode.pf2"], check=False, env=dict(os.environ, MTOOLS_SKIP_CHECK="1"))
 
     failed = []
     if "test_graphical_menu" in names:

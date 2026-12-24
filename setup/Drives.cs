@@ -123,7 +123,7 @@ namespace Switchover
         {
             if (drive.System) throw new InvalidOperationException("That's the drive Windows runs from.");
             if (drive.SectorSize != StickLayout.Sector) throw new InvalidOperationException("This drive has an unusual sector size (" + drive.SectorSize + "), which PCs can't start from. Use another one.");
-            var layout = new StickLayout(drive.Size, efiImage.Length);
+            var layout = new StickLayout(drive.Size);
             var locks = new List<SafeFileHandle>();
             try
             {
@@ -155,6 +155,21 @@ namespace Switchover
                 Thread.Sleep(500);
             }
             throw new IOException("Windows doesn't show the new partition. Unplug the stick, plug it in again and start over.");
+        }
+
+        /// <summary>The EFI partition of a Switchover stick, as a folder. It has no drive letter, but Windows can open it by its volume name.</summary>
+        public static string EfiFolder(string stick)
+        {
+            for (int i = 0; i < 40; i++)
+            {
+                var all = Volumes();
+                var data = all.FirstOrDefault(v => string.Equals(v.Folder, stick, StringComparison.OrdinalIgnoreCase));
+                if (data == null) throw new IOException("The stick was unplugged.");
+                foreach (var v in all.Where(v => v.Disk == data.Disk && v.Path != data.Path))
+                    if (File.Exists(v.Path + @"switchover\menu.cfg")) return v.Path;
+                Thread.Sleep(500);
+            }
+            throw new IOException("The stick's EFI partition can't be opened. Make the stick again from scratch.");
         }
 
         /// <summary>Formats the volume and makes sure it has a drive letter. Returns its folder.</summary>
@@ -217,7 +232,7 @@ namespace Switchover
         /// <summary>Waits until everything written to the volume is really on it.</summary>
         public static void Flush(string folder)
         {
-            string path = Volumes().FirstOrDefault(v => string.Equals(v.Folder, folder, StringComparison.OrdinalIgnoreCase))?.Path;
+            string path = Volumes().FirstOrDefault(v => string.Equals(v.Folder ?? v.Path, folder, StringComparison.OrdinalIgnoreCase) || v.Path == folder)?.Path;
             if (path == null) throw new IOException("The stick was unplugged.");
             using (var h = CreateFile(path.TrimEnd('\\'), 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
                 if (h.IsInvalid || !FlushFileBuffers(h)) throw Error("Couldn't finish writing to the stick");

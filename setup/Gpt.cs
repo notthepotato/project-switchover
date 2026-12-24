@@ -15,6 +15,8 @@ namespace Switchover
     {
         public const int Sector = 512;
         const long MiB = 1024 * 1024;
+        /// <summary>Room for the kernels of several ISOs. build/boot-files.sh makes the file system for this size.</summary>
+        public const long EfiBytes = 1024 * MiB;
         static readonly Guid BasicData = new Guid("EBD0A0A2-B9E5-4433-87C0-68B6B72699C7");
         static readonly Guid EfiSystem = new Guid("C12A7328-F81F-11D2-BA4B-00A0C93EC93B");
         const ulong NoDriveLetter = 0x8000000000000000;
@@ -22,7 +24,7 @@ namespace Switchover
         public readonly long DiskSize, DataStart, DataSize, EfiStart, EfiSize;
         readonly Guid disk = Guid.NewGuid(), data = Guid.NewGuid(), efi = Guid.NewGuid();
 
-        public StickLayout(long diskSize, long efiSize)
+        public StickLayout(long diskSize, long efiSize = EfiBytes)
         {
             DiskSize = diskSize / Sector * Sector;
             EfiSize = efiSize;
@@ -112,12 +114,13 @@ namespace Switchover
         }
 
         /// <summary>
-        /// Writes everything but the file system on the big partition. The table goes last, so
+        /// Writes everything but the file system on the big partition. efiImage is the start of the
+        /// EFI partition; the rest of that is free space. The table goes last, so
         /// a drive that's pulled out halfway has none instead of a wrong one.
         /// </summary>
         public void Write(Stream s, byte[] efiImage)
         {
-            if (efiImage.Length != EfiSize) throw new ArgumentException("efiImage");
+            if (efiImage.Length > EfiSize) throw new ArgumentException("efiImage");
             var empty = new byte[MiB];
             WriteAt(s, 0, empty);
             WriteAt(s, DataStart, empty);          // what was here before must not look like a file system

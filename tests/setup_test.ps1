@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 notthepotato and contributors
+#
+# Uses Switchover-Setup.exe on this PC, with a virtual disk as the USB stick.
+# For throwaway test machines: it changes Windows' settings and shrinks drive C:.
+param([string]$Exe, [string]$Isos, [string]$Out)
+$ErrorActionPreference = 'Stop'
+$Out = (New-Item -ItemType Directory -Force $Out).FullName
+$Exe = (Resolve-Path $Exe).Path
+$Isos = (Resolve-Path $Isos).Path
+
+function Check($What, [bool]$Ok) { if ($Ok) { Write-Host "ok    $What" } else { throw "FAIL  $What" } }
+function Setup([string]$Log, [int]$Expect, [string[]]$Options) {
+    $Log = Join-Path $Out $Log
+    $p = Start-Process $Exe -ArgumentList (@('--log', "`"$Log`"") + $Options) -PassThru
+    if (-not $p.WaitForExit(600000)) { $p.Kill(); Get-Content $Log; throw 'it hangs' }
+    $text = if (Test-Path $Log) { Get-Content -Raw $Log } else { '' }
+    Write-Host $text
+    if ($p.ExitCode -ne $Expect) { throw "exit code $($p.ExitCode), not $Expect" }
+    return $text
+}
+
+# Pictures of the window, to look at
+$p = Start-Process $Exe -ArgumentList '--pictures', "`"$Out\pictures`"" -PassThru
+if (-not $p.WaitForExit(60000)) { $p.Kill(); throw 'taking pictures hangs' }
+Check 'a picture of every page' (@(Get-ChildItem "$Out\pictures\*.png").Count -eq 6)
+
+$vhd = "$Out\stick.vhd"
+"create vdisk file=`"$vhd`" maximum=4096 type=expandable`r`nselect vdisk file=`"$vhd`"`r`nattach vdisk" | diskpart | Out-Host
+$disk = @(Get-Disk | Where-Object FriendlyName -like '*Virtual Disk*' | Where-Object Size -eq 4GB)
+Check 'one virtual disk' ($disk.Count -eq 1)
+$n = $disk[0].Number
+# Something on it already, open in Windows, like a stick somebody used
+Initialize-Disk $n -PartitionStyle MBR
+$old = New-Partition -DiskNumber $n -UseMaximumSize -AssignDriveLetter
+Format-Volume -Partition $old -FileSystem FAT32 -NewFileSystemLabel OLD | Out-Null
+Set-Content "$($old.DriveLetter):\old.txt" 'old'
+
+# Drives that must never be touched
+$system = (Get-Disk | Where-Object IsBoot)[0].Number
+Setup 'refuse-system.log' 1 @('--any-disk', '--disk', $system) | Out-Null
+Setup 'refuse-not-usb.log' 1 @('--disk', $n) | Out-Null
+Check 'the old file is still there' (Test-Path "$($old.DriveLetter):\old.txt")
+
+$key = 'HKLM:\SYSTEM\CurrentControlSet\Control'
+Set-ItemProperty "$key\Session Manager\Power" -Name HiberbootEnabled -Value 1
+$before = (Get-Partition -DriveLetter C).Size
+$log = Setup 'make.log' 0 @('--any-disk', '--disk', $n, '--iso', "`"$Isos\kubuntu-24.04.1-desktop-amd64.iso`"", '--fast-startup-off', '--clock', '--room', '1')
+Check 'Fast Startup is off' ((Get-ItemProperty "$key\Session Manager\Power").HiberbootEnabled -eq 0)
+Check 'the clock is set' ((Get-ItemProperty "$key\TimeZoneInformation").RealTimeIsUniversal -eq 1)
+Check 'drive C: is 1 GB smaller' ([math]::Abs($before - (Get-Partition -DriveLetter C).Size - 1GB) -lt 3MB)
+
+$vol = Get-Volume | Where-Object FileSystemLabel -eq 'SWITCHOVER'
+Check 'an NTFS volume' ($vol.FileSystem -eq 'NTFS' -and $vol.DriveLetter)
+$stick = "$($vol.DriveLetter):"
+foreach ($f in 'START HERE.txt', 'Run-Switchover.sh', 'aliases.txt', 'switchover\grub\grub.cfg', 'switchover\grub\fonts\unicode.pf2', 'switchover\handoff\README.txt', 'switchover\swmigrate\cli.py') {
+    Check "$f is on it" (Test-Path "$stick\$f")
+}
+Check 'the ISO is intact' ((Get-FileHash "$stick\ISO\kubuntu-24.04.1-desktop-amd64.iso").Hash -eq (Get-FileHash "$Isos\kubuntu-24.04.1-desktop-amd64.iso").Hash)
+$types = (Get-Partition -DiskNumber $n).Type
+Check 'an EFI partition' ($types -contains 'System')
+
+# Run again, keeping what's there
+Add-Content "$stick\aliases.txt" '# mine'
+Set-Content "$stick\my file.txt" 'mine'
+Remove-Item "$stick\START HERE.txt"
+foreach ($iso in 'linuxmint-22-cinnamon-64bit.iso', 'unsigned.iso') {
+    Setup "keep-$iso.log" 0 @('--any-disk', '--disk', $n, '--keep', '--iso', "`"$Isos\$iso`"") | Out-Null
+}
+$log = Setup 'keep-arch.log' 3 @('--any-disk', '--disk', $n, '--keep', '--iso', "`"$Isos\archlinux-2024.12.01-x86_64.iso`"")
+Check 'it says Arch needs Secure Boot off' ($log -match 'only starts with Secure Boot turned off')
+Check 'what was on it is still there' ((Test-Path "$stick\my file.txt") -and (Get-Content -Raw "$stick\aliases.txt") -match '# mine')
+Check 'missing files are back' (Test-Path "$stick\START HERE.txt")
+Check 'four ISOs' (@(Get-ChildItem "$stick\ISO\*.iso").Count -eq 4)
+
+# Something on the stick is open
+$open = [IO.File]::Open("$stick\my file.txt", 'Open', 'Read', 'None')
+$log = Setup 'in-use.log' 1 @('--any-disk', '--disk', $n)
+$open.Close()
+Check 'it says the stick is in use' ($log -match 'Another program is using')
+Check 'and leaves it alone' (Test-Path "$stick\my file.txt")
+
+Remove-Item "$stick\my file.txt"
+"select vdisk file=`"$vhd`"`r`ndetach vdisk" | diskpart | Out-Host
+Write-Host 'All good'

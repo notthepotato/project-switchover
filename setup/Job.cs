@@ -35,6 +35,7 @@ namespace Switchover
         public Action<string> Log = line => { };
         public readonly List<string> Done = new List<string>(), Problems = new List<string>();
         public string Stick;
+        string efi;
 
         public Job(Plan plan, CancellationToken stop) { this.plan = plan; this.stop = stop; }
 
@@ -68,14 +69,18 @@ namespace Switchover
                 Stick = Drives.Format(volume, "SWITCHOVER");
                 Done.Add("Made the Switchover stick (" + Stick.TrimEnd('\\') + ")");
             }
+            efi = Drives.EfiFolder(Stick);
             Step("Copying Switchover");
             CopyTool();
+            BootMenu.Clean(efi, Path.Combine(Stick, "ISO"));
             if (plan.Keep) Done.Add("Updated Switchover on the stick (" + Stick.TrimEnd('\\') + ")");
             Iso();
-            Windows();
             Handoff();
             Step("Finishing writing to the stick");
             Drives.Flush(Stick);
+            Drives.Flush(efi);
+            stop.ThrowIfCancellationRequested();
+            Windows();
         }
 
         void CopyTool()
@@ -174,13 +179,17 @@ namespace Switchover
                 throw;
             }
             Done.Add((plan.Download != null ? "Downloaded " : "Copied ") + name + " and checked it");
+            Step("Adding " + name + " to the boot menu");
+            if (!BootMenu.Prepare(to, efi))
+                Problems.Add(name + " only starts with Secure Boot turned off in the PC's firmware settings.");
         }
 
         static string Hex(byte[] b) { return BitConverter.ToString(b).Replace("-", "").ToLowerInvariant(); }
 
         void Try(string what, string done, Action act)
         {
-            Step(what);
+            Log(what);
+            Progress(what, -1);
             try { act(); if (done != null) Done.Add(done); }
             catch (Exception e) when (!(e is OperationCanceledException))
             {
@@ -191,7 +200,16 @@ namespace Switchover
 
         string HandoffFolder => Path.Combine(Stick, @"switchover\handoff");
 
+        /// <summary>From here on it can't be stopped halfway.</summary>
         void Windows()
+        {
+            if (plan.FastStartupOff) Try("Turning off Fast Startup", "Turned off Fast Startup", () => ThisPC.FastStartup = false);
+            if (plan.Clock) Try("Setting the clock to work with Linux", "Set Windows to keep the clock like Linux does", () => ThisPC.ClockInUtc = true);
+            if (plan.RoomGB > 0) Try("Making room for Linux", "Made " + plan.RoomGB + " GB of room for Linux", () => ThisPC.MakeRoom(plan.RoomGB));
+            if (plan.PauseBitLocker) Try("Pausing BitLocker", "Paused BitLocker until Windows next starts", ThisPC.PauseBitLocker);
+        }
+
+        void Handoff()
         {
             if (plan.Wifi)
                 Try("Saving Wi-Fi networks", null, () =>
@@ -207,14 +225,6 @@ namespace Switchover
                     File.WriteAllText(Path.Combine(HandoffFolder, "bitlocker-recovery-key.txt"),
                         Environment.MachineName + " drive " + ThisPC.SystemDrive + "\r\n" + plan.RecoveryKey + "\r\n", Encoding.ASCII);
                 });
-            if (plan.FastStartupOff) Try("Turning off Fast Startup", "Turned off Fast Startup", () => ThisPC.FastStartup = false);
-            if (plan.Clock) Try("Setting the clock to work with Linux", "Set Windows to keep the clock like Linux does", () => ThisPC.ClockInUtc = true);
-            if (plan.RoomGB > 0) Try("Making room for Linux", "Made " + plan.RoomGB + " GB of room for Linux", () => ThisPC.MakeRoom(plan.RoomGB));
-            if (plan.PauseBitLocker) Try("Pausing BitLocker", "Paused BitLocker until Windows next starts", ThisPC.PauseBitLocker);
-        }
-
-        void Handoff()
-        {
             Directory.CreateDirectory(HandoffFolder);
             File.WriteAllLines(Path.Combine(HandoffFolder, "README.txt"), new[]
             {

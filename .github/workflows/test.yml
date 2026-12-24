@@ -10,6 +10,9 @@ on:
 permissions:
   contents: read
 
+env:
+  BOOT_TEST_TOOLS: qemu-system-x86 qemu-utils ovmf xorriso cpio busybox-static mtools gdisk ntfs-3g dosfstools curl sbsigntool
+
 jobs:
   migration-tool:
     runs-on: ubuntu-24.04
@@ -43,9 +46,9 @@ jobs:
       - name: Build a stick and boot it
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q qemu-system-x86 ovmf xorriso cpio busybox-static mtools gdisk exfatprogs dosfstools \
-            grub-efi-amd64-bin grub-common grub-efi-amd64-signed shim-signed sbsigntool openssl binutils shellcheck > /dev/null
-          shellcheck -S warning build/make-stick.sh usb/Run-Switchover.sh
+          sudo apt-get install -y -q qemu-system-x86 ovmf xorriso cpio busybox-static mtools gdisk ntfs-3g dosfstools \
+            curl sbsigntool shellcheck > /dev/null
+          shellcheck -S warning build/*.sh setup/build.sh usb/Run-Switchover.sh
           sudo pip install --break-system-packages -q pyte pillow
           sudo python3 tests/boot_test.py --shots /tmp/shots
       - uses: actions/upload-artifact@v4
@@ -85,3 +88,101 @@ jobs:
           type out.txt
           findstr /C:"Kubuntu 24.04.1" out.txt
       - run: python -m unittest discover -s tests -p "test_preview_aliases.py"
+
+  # Switchover-Setup.exe: built here, used on Windows to make a stick on a virtual disk, and that
+  # stick then started in an emulated PC.
+  setup-exe:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0"
+      - name: Build it, and small ISOs to use it with
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q $BOOT_TEST_TOOLS zip > /dev/null
+          sudo pip install --break-system-packages -q pyte
+          setup/build.sh
+          python3 tests/boot_test.py --make-isos isos
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Switchover-Setup
+          path: setup/out/Switchover-Setup.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-isos
+          path: isos
+          compression-level: 1
+
+  setup-on-windows:
+    needs: setup-exe
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Switchover-Setup
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-isos
+          path: isos
+      - name: Make a stick on a virtual disk
+        shell: powershell
+        run: .\tests\setup_test.ps1 -Exe .\Switchover-Setup.exe -Isos isos -Out out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: setup-pictures-and-logs
+          path: |
+            out/pictures
+            out/*.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: setup-stick
+          path: out/stick.vhd
+          compression-level: 1
+          retention-days: 3
+
+  setup-stick-boots:
+    needs: setup-on-windows
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: setup-stick
+      - name: Boot the stick that Windows made
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q $BOOT_TEST_TOOLS > /dev/null
+          sudo pip install --break-system-packages -q pyte pillow
+          qemu-img convert -f vpc -O raw stick.vhd stick.img
+          sudo sgdisk -v stick.img
+          sudo python3 tests/boot_test.py --image stick.img --shots /tmp/shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: setup-stick-pictures
+          path: /tmp/shots
+          if-no-files-found: ignore
+
+  # A new version number in setup/Switchover-Setup.csproj makes a new release, once everything passed
+  release:
+    needs: [migration-tool, stick, windows, setup-stick-boots]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Switchover-Setup
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="v$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' setup/Switchover-Setup.csproj)"
+          if gh release view "$version" > /dev/null 2>&1; then echo "$version is already out"; exit 0; fi
+          sha256sum Switchover-Setup.exe > Switchover-Setup.exe.sha256
+          gh release create "$version" Switchover-Setup.exe Switchover-Setup.exe.sha256 --target "$GITHUB_SHA" --title "Switchover ${version#v}" --notes-file setup/RELEASE_NOTES.md

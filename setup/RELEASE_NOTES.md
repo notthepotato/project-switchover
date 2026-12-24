@@ -1,0 +1,12 @@
+**Switchover-Setup.exe** makes a USB stick that moves a PC from Windows to Linux, and gets Windows ready for it. It's one file with nothing to install, for 64-bit Windows 10 and 11.
+
+1. Download `Switchover-Setup.exe` below and open it. Windows may say "Windows protected your PC", because the file isn't signed: click **More info**, then **Run anyway**.
+2. Say how you're switching, pick a USB stick (8 GB or bigger, it gets erased) and let it download Kubuntu.
+3. Restart to the stick.
+
+New in this version:
+- The setup app.
+- Sticks start with Secure Boot on, with nothing to enroll.
+- Kubuntu starts from the stick. Sticks made with 0.2.0 were exFAT, which Kubuntu's startup can't read, so make those again.
+
+It's tested automatically on Windows and in an emulated PC, but not on real hardware yet. Back up anything important first.
