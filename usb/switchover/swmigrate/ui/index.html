@@ -190,7 +190,7 @@ function diskCard(p, list) {
       h("div", { class: "row" }, h("b", { class: "grow" }, name), h("span", { class: "badge grey" }, "Locked")),
       h("div", { class: "muted small" }, meta),
       h("p", { class: "small" }, "This drive is encrypted with BitLocker. Enter its recovery key: it's at ",
-        h("code", {}, "aka.ms/myrecoverykey"), ", or the Get Ready helper shows it."),
+        h("code", {}, "aka.ms/myrecoverykey"), ", or the Get Ready helper shows it. If BitLocker is paused, leave this empty."),
       h("div", { class: "row" }, key, h("button", { onclick: async (e) => {
         e.target.disabled = true; err.replaceChildren(spinner("Unlocking..."));
         const r = await api("/api/unlock", { device: p.device, key: key.value });

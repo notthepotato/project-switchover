@@ -263,6 +263,7 @@ namespace Switchover
             else if (Encrypted)
             {
                 f.Heading("Windows' drive is encrypted (BitLocker)");
+                if (bitlocker.Halfway) f.Note("Windows hasn't finished encrypting or decrypting it (" + bitlocker.Percent + "% encrypted). Linux can't read your files until it has. Leave the PC on, and start Setup again when Windows is done.");
                 if (bitlocker.RecoveryKey != null)
                 {
                     f.Text("Linux needs this key to read your files. Windows may ask for it too. Write it down or take a photo of it:");
@@ -271,6 +272,8 @@ namespace Switchover
                     next.Enabled = keyNoted;
                     f.Check("Also save it to the stick", "Anyone who has the stick could then read this PC's drive.", wantKey, v => wantKey = v);
                 }
+                else if (!bitlocker.On && !bitlocker.Halfway) f.Text("But it isn't locked: it has no recovery key yet, usually because Windows is waiting for you to sign in with a Microsoft account. Until it locks the drive, Linux can open it without a key.");
+                else if (!bitlocker.On) { }
                 else f.Note("No recovery key was found. Look for it at aka.ms/myrecoverykey before you go on: Linux needs it to read your files.");
                 if (bitlocker.On) f.Check("Pause BitLocker until Windows next starts", "So a changed boot menu doesn't make Windows ask for the key.", wantPause, v => wantPause = v);
                 f.Gap();
@@ -285,6 +288,7 @@ namespace Switchover
                 else f.Check("Keep the clock right in both", "Windows and Linux read the PC's clock differently. Without this the time jumps by hours.", wantClock, v => wantClock = v);
                 if (unused >= 25) f.Text("\u2713  Windows' disk already has " + unused + " GB of free space for Linux.", Soft);
                 if (room < 0) f.Text("Checking how much room there is for Linux...", Soft);
+                else if (bitlocker != null && bitlocker.Halfway) f.Text("Room for Linux can be made when Windows is done with the encryption.", Soft);
                 else if (room < 25 && unused >= 25) { }
                 else if (room < 25)
                     f.Note("Drive " + ThisPC.SystemDrive + " can't give up enough space for Linux (" + room + " GB; it needs 25 or more). Free up some space, or install Linux on another drive.");
@@ -309,7 +313,7 @@ namespace Switchover
             plan.PauseBitLocker = pc && Encrypted && bitlocker.On && wantPause;
             plan.RecoveryKey = bitlocker?.RecoveryKey;
             plan.SaveKey = pc && Encrypted && wantKey;
-            plan.RoomGB = plan.Way == Way.DualBoot && wantRoom && room >= 25 ? Math.Min(wantGB, room) : 0;
+            plan.RoomGB = plan.Way == Way.DualBoot && !(bitlocker != null && bitlocker.Halfway) && wantRoom && room >= 25 ? Math.Min(wantGB, room) : 0;
         }
 
         void CheckPage(Flow f)
@@ -625,6 +629,12 @@ namespace Switchover
                 f.agreed = f.plan.Drive;
                 f.room = 180;
                 for (int i = 0; i < 5; i++) { f.Show(i); f.Picture(folder, StepNames[i]); }
+                f.bitlocker = new ThisPC.Encryption { Known = true, Encrypted = true, Halfway = true, Percent = 42 };
+                f.Show(3);
+                f.Picture(folder, StepNames[3] + ", still encrypting");
+                f.bitlocker = new ThisPC.Encryption { Known = true, Encrypted = true };
+                f.Show(3);
+                f.Picture(folder, StepNames[3] + ", encrypted but not locked");
                 var job = new Job(f.plan, CancellationToken.None) { MadeRoom = true };
                 job.Done.AddRange(new[] { "Made the Switchover stick (E:)", "Downloaded kubuntu-26.04.1-desktop-amd64.iso and checked it", "Saved 7 Wi-Fi networks to the stick", "Turned off Fast Startup", "Made 60 GB of room for Linux" });
                 f.DonePage(job);

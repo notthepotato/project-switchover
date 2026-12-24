@@ -140,11 +140,30 @@ def open_windows(device: str, mountpoint: Optional[str] = None,
     return mountpoint, ""
 
 
+def recovery_key(text: str) -> Tuple[str, str]:
+    """A key the way the unlocker wants it: a recovery key gets its dashes, whatever it was typed
+    with. Returns (key, what's wrong with it)."""
+    text = text.strip()
+    digits = re.sub(r"[\s\u2010-\u2015-]", "", text)
+    if not re.fullmatch(r"[0-9]{40,56}", digits):
+        return text, ""    # a password
+    if len(digits) != 48:
+        return text, f"A recovery key has 48 digits. This one has {len(digits)}."
+    blocks = [digits[i:i + 6] for i in range(0, 48, 6)]
+    for n, b in enumerate(blocks, 1):
+        if int(b) % 11:    # every block has this built in, to catch typos
+            return text, f"There's a typo in the recovery key, in group {n} of 8 ({b})."
+    return "-".join(blocks), ""
+
+
 def unlock_bitlocker(device: str, key: str, run: Runner = default_runner) -> Tuple[Optional[str], str]:
-    """Unlock with a BitLocker recovery key (the 48-digit one) or password."""
-    key = key.strip()
-    if not key:
-        return None, "Enter the BitLocker recovery key."
+    """Unlock with a BitLocker recovery key (the 48-digit one) or password. A drive whose
+    protection is paused opens with anything, so also without a key."""
+    key, wrong = recovery_key(key)
+    if wrong:
+        return None, wrong
+    given = bool(key)
+    key = key or "none"
     fd, path = tempfile.mkstemp(prefix="switchover-key-")
     try:
         os.write(fd, key.encode("utf-8"))
@@ -163,6 +182,11 @@ def unlock_bitlocker(device: str, key: str, run: Runner = default_runner) -> Tup
     m = re.search(r"already unlocked as (\S+?)\.?$", out or "", re.IGNORECASE)
     if m:
         return m.group(1), ""
+    if re.search(r"not supported", out or "", re.IGNORECASE):
+        return None, ("Linux can't open this drive the way it is now. Windows is probably still encrypting or decrypting it. "
+                      "Start Windows and leave the PC on until that's done, restart, and try again.")
+    if re.search(r"incorrect passphrase|wrong passphrase", out or "", re.IGNORECASE):
+        return None, "That isn't this drive's key." if given else "This drive needs its BitLocker recovery key."
     return None, out or "couldn't unlock (is the key right?)"
 
 

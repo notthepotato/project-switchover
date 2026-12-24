@@ -5,6 +5,11 @@
 3. Restart to the stick.
 
 New in this version (update sticks you already made: run Setup, pick the stick, and keep what's on it):
+- BitLocker recovery keys work with or without dashes, and typos are pointed out.
+- A drive with paused BitLocker opens in Switchover without a key.
+- Setup notices when Windows is still encrypting or decrypting its drive, which Linux can't read, and doesn't resize it then.
+
+New in 0.3.3:
 - Saving a bundle to an NTFS drive from the stick's Kubuntu works. Looking for Windows left that drive open read-only.
 - Switchover refuses to save a bundle in the memory of a system that runs from the stick, where a restart would wipe it.
 

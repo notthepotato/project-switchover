@@ -958,7 +958,26 @@ class Disks(unittest.TestCase):
         self.assertEqual(disks.unlock_bitlocker("/dev/sda5", " 1234-5678 \n", run), ("/dev/dm-1", ""))
         self.assertEqual(seen["key"], "1234-5678")
         self.assertFalse(os.path.exists(seen["path"]))
-        self.assertIsNone(disks.unlock_bitlocker("/dev/sda5", "", run)[0])
+
+    def test_recovery_key_however_it_is_typed(self):
+        want = "235818-357951-253979-013365-241120-245575-342914-591910"
+        for typed in (want, want.replace("-", ""), want.replace("-", " "), " " + want.replace("-", " - ") + "\n",
+                      want.replace("-", "\u2013")):
+            self.assertEqual(disks.recovery_key(typed), (want, ""), typed)
+        self.assertIn("group 2", disks.recovery_key(want.replace("357951", "357952"))[1])
+        self.assertIn("has 47", disks.recovery_key(want[:-1])[1])
+        self.assertEqual(disks.recovery_key(" my pass-word 1 "), ("my pass-word 1", ""))
+        self.assertEqual(disks.recovery_key("12345678"), ("12345678", ""))
+
+    def test_unlock_problems_are_explained(self):
+        def fails(msg):
+            return lambda cmd: (1, "Error unlocking /dev/x: GDBus.Error:org.freedesktop.UDisks2.Error.Failed: "
+                                   "Error unlocking /dev/x: Failed to activate device: " + msg)
+        self.assertIn("still encrypting", disks.unlock_bitlocker("/dev/x", "secret", fails("Operation not supported"))[1])
+        self.assertIn("isn't this drive's key", disks.unlock_bitlocker("/dev/x", "secret", fails("Incorrect passphrase."))[1])
+        self.assertIn("needs its BitLocker recovery key", disks.unlock_bitlocker("/dev/x", "", fails("Incorrect passphrase."))[1])
+        # BitLocker is paused: any key opens it
+        self.assertEqual(disks.unlock_bitlocker("/dev/x", "", lambda c: (0, "Unlocked /dev/x as /dev/dm-1.")), ("/dev/dm-1", ""))
 
 
 class BootCheck(unittest.TestCase):

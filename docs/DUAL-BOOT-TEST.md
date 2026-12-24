@@ -69,6 +69,7 @@ Click through language, place and keyboard. The page that matters is
 |---|---|
 | The PC always starts Linux | Press the boot menu key (F12, F11, F8 or Esc) and pick **Windows Boot Manager** |
 | It always starts Windows | The same key, and pick **ubuntu** |
+| Windows asks for the BitLocker key every time | Enter it once, search Windows for *Manage BitLocker*, choose **Suspend protection**, and restart Windows the way you'll usually start it. Windows then gets used to it |
 | You want it all gone | In Windows' Disk Management, delete the Kubuntu partition, then right-click C: and **Extend Volume** |
 | The screen stays black for minutes after installing | Hold the power button until the PC is off, take the stick out, and start it. The installation was finished already |
 | Setup says something didn't work | **Show the log**, or open `%TEMP%\Switchover-Setup.log` |

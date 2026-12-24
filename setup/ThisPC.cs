@@ -48,7 +48,10 @@ namespace Switchover
 
         // -- BitLocker ----------------------------------------------------------------
 
-        public sealed class Encryption { public bool Known, Encrypted, On; public string RecoveryKey; }
+        public sealed class Encryption { public bool Known, Encrypted, On;
+            /// <summary>Windows is encrypting or decrypting the drive now, or stopped halfway. Linux can't read it then.</summary>
+            public bool Halfway; public int Percent;
+            public string RecoveryKey; }
 
         static ManagementObject BitLockerVolume()
         {
@@ -65,7 +68,13 @@ namespace Switchover
                 using (var v = BitLockerVolume())
                 {
                     if (v == null) return e;
-                    using (var r = v.InvokeMethod("GetConversionStatus", null, null)) e.Encrypted = Convert.ToUInt32(r["ConversionStatus"]) != 0;
+                    using (var r = v.InvokeMethod("GetConversionStatus", null, null))
+                    {
+                        uint status = Convert.ToUInt32(r["ConversionStatus"]);   // 0 and 1: not encrypted and encrypted
+                        e.Encrypted = status != 0;
+                        e.Halfway = status > 1;
+                        e.Percent = (int)Convert.ToUInt32(r["EncryptionPercentage"]);
+                    }
                     using (var r = v.InvokeMethod("GetProtectionStatus", null, null)) e.On = Convert.ToUInt32(r["ProtectionStatus"]) == 1;
                     e.Known = true;
                     using (var p = v.GetMethodParameters("GetKeyProtectors"))

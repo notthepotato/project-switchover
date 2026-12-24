@@ -23,7 +23,7 @@ function Setup([string]$Log, [int]$Expect, [string[]]$Options) {
 # Pictures of the window, to look at
 $p = Start-Process $Exe -ArgumentList '--pictures', "`"$Out\pictures`"" -PassThru
 if (-not $p.WaitForExit(60000)) { $p.Kill(); throw 'taking pictures hangs' }
-Check 'a picture of every page' (@(Get-ChildItem "$Out\pictures\*.png").Count -eq 7)
+Check 'a picture of every page' (@(Get-ChildItem "$Out\pictures\*.png").Count -eq 9)
 
 $vhd = "$Out\stick.vhd"
 "create vdisk file=`"$vhd`" maximum=4096 type=expandable`r`nselect vdisk file=`"$vhd`"`r`nattach vdisk" | diskpart | Out-Host
