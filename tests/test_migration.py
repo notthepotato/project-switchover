@@ -100,7 +100,10 @@ class Registry(unittest.TestCase):
 
 class Maps(unittest.TestCase):
     def test_every_time_zone_exists(self):
-        import zoneinfo
+        try:
+            import zoneinfo
+        except ImportError:
+            self.skipTest("needs Python 3.9")
         for win, iana in maps.WINDOWS_TO_IANA.items():
             with self.subTest(win):
                 zoneinfo.ZoneInfo(iana)
