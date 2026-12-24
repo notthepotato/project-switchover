@@ -19,7 +19,7 @@ from winfixture import make_wifi_exports, make_windows, put, wifi_xml  # noqa: E
 
 from swmigrate import (apps, bootcheck, browsers, cli, disks, fsutil, maps, migrate,  # noqa: E402
                        regf, steam, wifi, windows)
-from swmigrate.linuxenv import SettingsApplier, xdg_dirs  # noqa: E402
+from swmigrate.linuxenv import SettingsApplier, is_live_session, xdg_dirs  # noqa: E402
 from swmigrate.model import CATEGORIES, App, Selection  # noqa: E402
 
 
@@ -293,6 +293,20 @@ class Copying(Base):
         p = self.migration(self.scan(), Selection(user="Alex", categories=["desktop"])).run()
         self.assertEqual((p.phase, p.links, p.error_count), ("done", 1, 0))
         self.assertIn("weren't followed", next(r["message"] for r in p.results if r["category"] == "links"))
+
+    def test_live_session_is_noticed(self):
+        with tempfile.TemporaryDirectory() as d:
+            mark, cmdline = os.path.join(d, "mark"), os.path.join(d, "cmdline")
+            for text, live in (("BOOT_IMAGE=/boot/vmlinuz root=UUID=1 ro quiet splash", False),
+                               ("BOOT_IMAGE=/vmlinuz iso-scan/filename=/ISO/kubuntu.iso --- quiet splash", True),
+                               ("boot=casper quiet", True), ("boot=live findiso=/ISO/debian.iso", True)):
+                with open(cmdline, "w") as f:
+                    f.write(text)
+                self.assertEqual(is_live_session(cmdline, mark), live, text)
+            with open(cmdline, "w") as f:
+                f.write("BOOT_IMAGE=/casper/vmlinuz --- quiet splash")
+            open(mark, "w").close()
+            self.assertTrue(is_live_session(cmdline, mark))
 
     def test_live_session_blocks_home(self):
         plan = self.migration(self.scan(), live=True).plan()

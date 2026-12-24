@@ -7,7 +7,7 @@
     <AssemblyName>Switchover-Setup</AssemblyName>
     <RootNamespace>Switchover</RootNamespace>
     <LangVersion>latest</LangVersion>
-    <Version>0.3.1</Version>
+    <Version>0.3.2</Version>
     <Product>Switchover</Product>
     <AssemblyTitle>Switchover Setup</AssemblyTitle>
     <Company>notthepotato</Company>
@@ -27,5 +27,6 @@
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
     <EmbeddedResource Include="payload/usb.zip" LogicalName="usb.zip" />
     <EmbeddedResource Include="payload/efi.img.gz" LogicalName="efi.img.gz" />
+    <EmbeddedResource Include="payload/keep-stick.img" LogicalName="keep-stick.img" />
   </ItemGroup>
 </Project>

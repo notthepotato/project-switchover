@@ -97,7 +97,8 @@ namespace Switchover
             efi = Drives.EfiFolder(Stick);
             Step("Copying Switchover");
             CopyTool();
-            BootMenu.Clean(efi, Path.Combine(Stick, "ISO"));
+            using (var a = Carried("keep-stick.img")) using (var b = File.Create(Path.Combine(efi, "switchover", "keep-stick.img"))) a.CopyTo(b);
+            BootMenu.Refresh(efi, Path.Combine(Stick, "ISO"));
             if (plan.Keep) Done.Add("Updated Switchover on the stick (" + Stick.TrimEnd('\\') + ")");
             Iso();
             Handoff();

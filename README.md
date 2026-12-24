@@ -126,10 +126,11 @@ usb/                         what goes on the stick's NTFS partition
   Preview menu.bat           checks aliases.txt on Windows
   aliases.txt                ISO names
   ISO/                       drop ISOs here
-  switchover/grub/           the boot menu (grub.cfg, iso-library.cfg, boot-recipes.cfg)
+  switchover/grub/           the boot menu (grub.cfg, iso-library.cfg, boot-recipes.cfg, casper.cfg)
   switchover/swmigrate/      the migration tool (Python, standard library only)
   switchover/tools/          preview_aliases.py, Get-ReadyToSwitch.ps1
 esp/                         menu files for the stick's EFI partition
+live-addon/                  keeps the stick working while Kubuntu runs from it
 setup/                       Switchover-Setup.exe (C#, Windows Forms); build it with setup/build.sh
 build/make-stick.sh          stick builder for Linux
 build/boot-files.sh          downloads Ubuntu's signed shim and GRUB, for both

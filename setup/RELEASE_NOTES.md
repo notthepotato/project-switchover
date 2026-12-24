@@ -4,7 +4,14 @@
 2. Say how you're switching, pick a USB stick (8 GB or bigger, it gets erased) and let it download Kubuntu.
 3. Restart to the stick.
 
-New in this version:
+New in this version (update sticks you already made: run Setup, pick the stick, and keep what's on it):
+- Restarting after installing Kubuntu no longer hangs on a black screen.
+- The stick opens while Kubuntu runs from it, so Switchover can be started from there.
+- Switchover notices again that it's running from the stick. It didn't with new Kubuntu versions when Secure Boot was on, so it could have copied files to a home folder that's wiped at the next restart.
+- A drive with paused BitLocker is treated as encrypted.
+- A [one-page guide](https://github.com/notthepotato/project-switchover/blob/master/docs/DUAL-BOOT-TEST.md) for adding Linux next to Windows.
+
+New in 0.3.1:
 - Setup never picks a drive that looks like a backup drive by itself, shows what's on each drive, and asks once more before erasing one like that.
 - It checks the plan before erasing anything: whether everything fits, and that the ISO (or Setup itself) isn't on the drive being erased.
 - Running it again doesn't make Windows' drive smaller a second time.

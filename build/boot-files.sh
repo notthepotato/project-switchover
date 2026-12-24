@@ -7,6 +7,7 @@
 #   efi.img      the start of the stick's EFI partition (FAT32, 1 GB). The rest of the
 #                partition is free space, which doesn't matter what's in it.
 #   unicode.pf2  the menu's font
+#   keep-stick.img  is on efi.img already; Setup also puts it on older sticks
 #
 # The programs on it are Ubuntu's own, unchanged: shim, signed by Microsoft, and
 # GRUB, signed by Canonical. So a PC with Secure Boot on starts the stick like it
@@ -17,7 +18,7 @@
 # can't read NTFS any more, not even with Secure Boot off.
 # When Ubuntu releases a security update of either, put it here.
 #
-# Needs: curl dpkg mtools dosfstools
+# Needs: curl cpio dpkg mtools dosfstools
 
 set -euo pipefail
 
@@ -36,7 +37,7 @@ OUT="$(cd "$1" && pwd)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 die() { echo "boot-files: $*" >&2; exit 1; }
-for tool in curl dpkg-deb mcopy mkfs.fat; do command -v "$tool" >/dev/null || die "missing $tool (sudo apt install curl dpkg mtools dosfstools)"; done
+for tool in curl cpio dpkg-deb mcopy mkfs.fat; do command -v "$tool" >/dev/null || die "missing $tool (sudo apt install curl cpio dpkg mtools dosfstools)"; done
 
 get() {  # path in the archive, its SHA-256
     curl -fsSL --retry 5 --retry-all-errors -o "$WORK/p.deb" "$SNAPSHOT/$1" || die "couldn't download $1"
@@ -47,6 +48,13 @@ get "$SHIM_DEB" "$SHIM_SHA"
 get "$GRUB_DEB" "$GRUB_SHA"
 get "$FONT_DEB" "$FONT_SHA"
 
+# The add-on for the initrd of Ubuntu-family ISOs: see live-addon/mount.ntfs
+mkdir -p "$WORK/addon/usr/sbin"
+cp "$REPO/live-addon/mount.ntfs" "$WORK/addon/usr/sbin/"
+chmod 755 "$WORK/addon/usr/sbin/mount.ntfs"
+touch -d @0 "$WORK/addon/usr/sbin/mount.ntfs"
+(cd "$WORK/addon" && echo usr/sbin/mount.ntfs | cpio -o --quiet -H newc -R 0:0 --reproducible) > "$WORK/keep-stick.img"
+
 efi="$WORK/efi/EFI"
 mkdir -p "$efi/BOOT" "$efi/ubuntu"
 cp "$WORK/root/usr/lib/shim/shimx64.efi.signed.latest" "$efi/BOOT/BOOTX64.EFI"
@@ -55,7 +63,7 @@ cp "$WORK/root/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed" "$efi/BOOT/gru
 cp "$REPO/esp/EFI/ubuntu/grub.cfg" "$efi/ubuntu/grub.cfg"
 
 mkdir -p "$WORK/efi/switchover/isos"
-cp "$REPO/esp/switchover/menu.cfg" "$WORK/root/usr/share/grub/unicode.pf2" "$WORK/efi/switchover/"
+cp "$REPO/esp/switchover/menu.cfg" "$WORK/root/usr/share/grub/unicode.pf2" "$WORK/keep-stick.img" "$WORK/efi/switchover/"
 
 truncate -s 1G "$WORK/efi.img"
 mkfs.fat -F 32 -n SW-EFI "$WORK/efi.img" > /dev/null
@@ -64,5 +72,5 @@ mcopy -s -i "$WORK/efi.img" "$efi" "$WORK/efi/switchover" ::/
 if [ -n "$(tail -c +$((16 * 1024 * 1024 + 1)) "$WORK/efi.img" | tr -d '\0' | head -c 1)" ]; then die "efi.img is bigger than expected"; fi
 truncate -s 16M "$WORK/efi.img"
 mv "$WORK/efi.img" "$OUT/efi.img"
-cp "$WORK/root/usr/share/grub/unicode.pf2" "$OUT/unicode.pf2"
-echo "Made $OUT/efi.img and $OUT/unicode.pf2"
+cp "$WORK/root/usr/share/grub/unicode.pf2" "$WORK/keep-stick.img" "$OUT/"
+echo "Made $OUT/efi.img, $OUT/unicode.pf2 and $OUT/keep-stick.img"

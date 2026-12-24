@@ -16,6 +16,7 @@ cp payload/boot/unicode.pf2 payload/usb/switchover/grub/fonts/
 cp ../LICENSE ../THIRD_PARTY_NOTICES.md payload/usb/switchover/
 # Windows' Notepad and cmd are fine with these as they are; .gitattributes sets the line ends
 (cd payload/usb && zip -qr -X ../usb.zip .)
+cp payload/boot/keep-stick.img payload/
 gzip -9 -n -c payload/boot/efi.img > payload/efi.img.gz
 dotnet build -c Release -nologo -v q -o out Switchover-Setup.csproj
 ls -l out/Switchover-Setup.exe

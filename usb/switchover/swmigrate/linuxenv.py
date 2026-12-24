@@ -66,13 +66,16 @@ def detect_desktop() -> str:
     return "other"
 
 
-def is_live_session() -> bool:
+def is_live_session(cmdline: str = "/proc/cmdline", casper_mark: str = "/run/.casper-boot") -> bool:
+    # Newer Ubuntu and Kubuntu ISOs don't say "boot=casper" any more, but casper leaves a mark
+    if os.path.exists(casper_mark):
+        return True
     try:
-        with open("/proc/cmdline", encoding="utf-8") as f:
+        with open(cmdline, encoding="utf-8") as f:
             cmd = f.read()
     except OSError:
         return False
-    return "boot=casper" in cmd or "boot=live" in cmd or "rd.live.image" in cmd
+    return any(s in cmd for s in ("boot=casper", "boot=live", "rd.live.image", "iso-scan/filename="))
 
 
 def which_first(*names: str) -> Optional[str]:

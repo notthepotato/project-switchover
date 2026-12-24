@@ -111,8 +111,8 @@ turned off. Secure Boot can stay on.
 
 **Which menu entry to pick:** Kubuntu, with its version. If the screen stays black
 or garbled, use **(safe graphics)**. The menu looks a bit different with Secure
-Boot off: every ISO in the `ISO` folder is listed, and picking Kubuntu opens its
-own menu.
+Boot off: every ISO in the `ISO` folder is listed, and picking Kubuntu asks how to
+start it. Choose **Start it**.
 
 ## 6. Run Switchover
 

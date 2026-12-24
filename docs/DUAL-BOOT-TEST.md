@@ -48,12 +48,15 @@ Click through language, place and keyboard. The page that matters is
 ![The Partitions page with the free space picked](setup/kubuntu-free-space.png)
 
 - [ ] Pick a name and password, check the summary, **Install**.
-- [ ] When it's done, restart and take the stick out when it asks.
+- [ ] When it's done, tick **Restart now** and click **Done**. Pull the stick out
+      when the screen goes black. If the stick's menu comes up again, pull it
+      out then and restart the PC.
 
 ## 4. Check both
 
-- [ ] A menu lists Ubuntu and **Windows Boot Manager**. If there's no menu,
-      Kubuntu starts by itself: the next step fixes that.
+- [ ] A menu lists **Kubuntu GNU/Linux** and **Windows Boot Manager**. Kubuntu
+      starts by itself after 10 seconds. If there's no menu, or Windows isn't in
+      it, the next step fixes that.
 - [ ] In Kubuntu, plug the stick in, open **SWITCHOVER**, right-click, **Open
       Terminal Here**, and run `bash Run-Switchover.sh`. If a **Dual-boot check**
       card shows up, click **Fix**. Then bring your files over.
@@ -67,6 +70,7 @@ Click through language, place and keyboard. The page that matters is
 | The PC always starts Linux | Press the boot menu key (F12, F11, F8 or Esc) and pick **Windows Boot Manager** |
 | It always starts Windows | The same key, and pick **ubuntu** |
 | You want it all gone | In Windows' Disk Management, delete the Kubuntu partition, then right-click C: and **Extend Volume** |
+| The screen stays black for minutes after installing | Hold the power button until the PC is off, take the stick out, and start it. The installation was finished already |
 | Setup says something didn't work | **Show the log**, or open `%TEMP%\Switchover-Setup.log` |
 
 **Worth writing down for a bug report:** the PC's model, what Setup's last page

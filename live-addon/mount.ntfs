@@ -1,0 +1,30 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 notthepotato and contributors
+#
+# Goes in front of the NTFS driver while a Kubuntu (or similar) ISO starts from a
+# Switchover stick. build/boot-files.sh packs it into keep-stick.img, which GRUB
+# loads after the ISO's own initrd. Without it:
+#
+#   - Restarting hangs on a black screen. The whole system is read from the stick,
+#     but on the way down systemd ends the stick's driver like any other program.
+#     It leaves programs alone whose name starts with "@".
+#     (https://systemd.io/ROOT_STORAGE_DAEMONS)
+#   - The stick can't be opened in Kubuntu, because it's in use, at a place that
+#     can't be reached any more once Kubuntu runs.
+
+driver=/usr/bin/ntfs-3g
+[ -x "$driver" ] || driver=/bin/ntfs-3g
+if [ ! -x "$driver" ]; then
+    # An ISO that leaves NTFS to the kernel. -i: don't come back here
+    mount -i -t ntfs "$@" 2>/dev/null || exec mount -i -t ntfs3 "$@"
+    exit 0
+fi
+
+(exec -a @mount.ntfs "$driver" "$@") || exit
+
+# /run moves along into Kubuntu, with everything in it
+if [ "$2" = /isodevice ] && [ -d /isodevice/switchover/grub ]; then
+    mkdir -p /run/switchover && mount -o bind /isodevice /run/switchover
+fi
+exit 0

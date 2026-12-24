@@ -128,17 +128,27 @@ namespace Switchover
                 Directory.CreateDirectory(folder);
                 r.Extract(kernel, folder + Sep + "vmlinuz");
                 r.Extract(initrd, folder + Sep + "initrd");
-                File.WriteAllText(folder + Sep + "entry.cfg", Entries(file, r.Text("boot/grub/loopback.cfg")), new UTF8Encoding(false));
+                WriteEntries(folder, file, r);
             }
             return true;
         }
 
-        /// <summary>Removes kernels of ISOs that aren't on the stick any more.</summary>
-        public static void Clean(string efi, string isos)
+        /// <summary>Removes kernels of ISOs that aren't on the stick any more, and writes the menu entries of the others anew.</summary>
+        public static void Refresh(string efi, string isos)
         {
             if (!Directory.Exists(Folder(efi))) return;
             foreach (var d in Directory.GetDirectories(Folder(efi)))
-                if (!File.Exists(Path.Combine(isos, Path.GetFileName(d) + ".iso"))) Directory.Delete(d, true);
+            {
+                string iso = Path.Combine(isos, Path.GetFileName(d) + ".iso");
+                if (!File.Exists(iso)) { Directory.Delete(d, true); continue; }
+                try { using (var r = new IsoReader(iso)) WriteEntries(d, Path.GetFileName(iso), r); }
+                catch (InvalidDataException) { }   // damaged: leave it as it was
+            }
+        }
+
+        static void WriteEntries(string folder, string file, IsoReader r)
+        {
+            File.WriteAllText(folder + Sep + "entry.cfg", Entries(file, r.Text("boot/grub/loopback.cfg")), new UTF8Encoding(false));
         }
 
         public static string Title(string file)
@@ -164,7 +174,7 @@ namespace Switchover
                 s.Append("menuentry \"" + Title(file) + (safe ? " (safe graphics)" : "") + "\" --class iso {\n"
                     + "  set gfxpayload=keep\n"
                     + "  linux ($sw_boot)/switchover/isos/" + Path.GetFileNameWithoutExtension(file) + "/vmlinuz " + (safe ? "nomodeset " : "") + options + "\n"
-                    + "  initrd ($sw_boot)/switchover/isos/" + Path.GetFileNameWithoutExtension(file) + "/initrd\n}\n");
+                    + "  initrd ($sw_boot)/switchover/isos/" + Path.GetFileNameWithoutExtension(file) + "/initrd ($sw_boot)/switchover/keep-stick.img\n}\n");
             return s.ToString();
         }
     }

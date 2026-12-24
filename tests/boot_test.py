@@ -43,7 +43,8 @@ FIRST = r"Tools  >"      # always in the menu
 INIT = """#!/bin/busybox sh
 /bin/busybox mount -t proc proc /proc
 /bin/busybox mount -t devtmpfs dev /dev
-{ /bin/busybox echo; /bin/busybox echo "LINUX-STARTED [$(/bin/busybox cat /proc/cmdline)]"; } > /dev/ttyS0
+{ /bin/busybox echo; /bin/busybox echo "LINUX-STARTED [$(/bin/busybox cat /proc/cmdline)]"
+  [ -x /usr/sbin/mount.ntfs ] && /bin/busybox echo "WITH-ADDON"; } > /dev/ttyS0
 /bin/busybox sleep 1
 /bin/busybox poweroff -f
 """
@@ -404,19 +405,31 @@ class Tests:
             key = re.search(r"Press (\w+) to go back to the menu", pc.text())
         pc.key({"Esc": ESC, "Enter": ENTER}[key.group(1)])
 
-    def boot(self, title, *parts, inner=None):
+    def boot(self, title, *parts, inner=None, addon=False):
         pc = self.pc()
         pc.choose(title)
         if inner:
             pc.wait(inner)
             pc.choose(inner)
-        return pc.started_with(*parts)
+        line = pc.started_with(*parts)
+        pc.pump(1)
+        assert (b"WITH-ADDON" in pc.log) == addon, "keep-stick.img: " + repr(pc.log[-300:])
+        return line
 
-    def test_iso_with_its_own_menu(self):
-        self.boot(r"Kubuntu 24\.04\.1", "iso-scan/filename=/ISO/kubuntu-24.04.1-desktop-amd64.iso", inner="Try or Install Kubuntu")
+    def test_kubuntu(self):
+        self.boot(r"Kubuntu 24\.04\.1", "iso-scan/filename=/ISO/kubuntu-24.04.1-desktop-amd64.iso", inner=r"Start it$", addon=True)
+
+    def test_the_isos_own_menu(self):
+        pc = self.pc()
+        pc.choose(r"Kubuntu 24\.04\.1")
+        pc.wait("The ISO's own menu")
+        pc.choose("The ISO's own menu")
+        pc.wait("Try or Install Kubuntu")
+        pc.key(ENTER)
+        pc.started_with("iso-scan/filename=/ISO/kubuntu-24.04.1-desktop-amd64.iso")
 
     def test_recipe_casper(self):
-        self.boot("Linux Mint 22", "boot=casper", "iso-scan/filename=/ISO/linuxmint-22-cinnamon-64bit.iso")
+        self.boot("Linux Mint 22", "boot=casper", "iso-scan/filename=/ISO/linuxmint-22-cinnamon-64bit.iso", addon=True)
 
     def test_recipe_debian(self):
         self.boot(r"Debian 13\.1\.0", "boot=live", "findiso=/ISO/debian-live-13.1.0-amd64-kde.iso", "components")
@@ -429,10 +442,10 @@ class Tests:
         self.boot("Fedora 41", "root=live:CDLABEL=Fedora-KDE-Live-41", "iso-scan/filename=/ISO/Fedora-KDE-Live-x86_64-41-1.4.iso", "rd.live.image")
 
     def test_iso_named_by_its_label(self):
-        self.boot(r"Pop!_OS 22\.04", "iso-scan/filename=/ISO/i-renamed-this.iso")
+        self.boot(r"Pop!_OS 22\.04", "iso-scan/filename=/ISO/i-renamed-this.iso", addon=True)
 
     def test_iso_in_a_folder(self):
-        self.boot("Older versions", "iso-scan/filename=/ISO/old/kubuntu-22.04-desktop-amd64.iso", inner=r"Kubuntu 22\.04")
+        self.boot("Older versions", "iso-scan/filename=/ISO/old/kubuntu-22.04-desktop-amd64.iso", inner=r"Kubuntu 22\.04", addon=True)
 
     def test_bad_isos_explain_themselves(self):
         pc = self.pc()
@@ -471,6 +484,8 @@ class Tests:
         pc.choose(r"Kubuntu 24\.04\.1$")
         line = pc.started_with("iso-scan/filename=/ISO/kubuntu-24.04.1-desktop-amd64.iso", "--- quiet splash")
         assert "nomodeset" not in line, line
+        pc.pump(1)
+        assert b"WITH-ADDON" in pc.log, pc.log[-300:]
         pc.close()
 
         pc = self.pc(secure=True)

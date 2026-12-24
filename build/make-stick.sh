@@ -7,7 +7,7 @@
 #
 #   THIS ERASES THE WHOLE STICK.
 #
-#   sudo apt install gdisk ntfs-3g mtools dosfstools curl xorriso
+#   sudo apt install gdisk ntfs-3g mtools dosfstools curl cpio xorriso
 #   sudo ./build/make-stick.sh /dev/sdX kubuntu.iso   # the stick, NOT a partition
 #   sudo ./build/make-stick.sh /dev/sdX --dry-run     # show what it would do
 #
@@ -73,6 +73,7 @@ need mkntfs ntfs-3g
 need mkfs.fat dosfstools
 need mcopy mtools
 need curl curl
+need cpio cpio
 if [ ${#ISOS[@]} -gt 0 ]; then need xorriso xorriso; fi
 
 echo
@@ -124,7 +125,7 @@ prepare_iso() {  # path, name on the stick
     if [ -z "$options" ]; then options="boot=casper iso-scan/filename=/ISO/$2 --- quiet splash"; fi
     title="$(echo "$name" | sed -E 's/^([a-z]*ubuntu)-([0-9.]+[0-9]).*/\u\1 \2/')"
     for safe in "" "nomodeset "; do
-        printf 'menuentry "%s%s" --class iso {\n  set gfxpayload=keep\n  linux ($sw_boot)/switchover/isos/%s/vmlinuz %s%s\n  initrd ($sw_boot)/switchover/isos/%s/initrd\n}\n' \
+        printf 'menuentry "%s%s" --class iso {\n  set gfxpayload=keep\n  linux ($sw_boot)/switchover/isos/%s/vmlinuz %s%s\n  initrd ($sw_boot)/switchover/isos/%s/initrd ($sw_boot)/switchover/keep-stick.img\n}\n' \
             "$title" "${safe:+ (safe graphics)}" "$name" "$safe" "$options" "$name"
     done > "$d/entry.cfg"
     chmod -R u+w "$d"
