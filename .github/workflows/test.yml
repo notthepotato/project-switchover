@@ -29,10 +29,12 @@ jobs:
           docker run --rm -v "$PWD:/src" -w /src python:3.8-slim python -m unittest discover -s tests
       - name: Real NTFS, with both of Linux's drivers
         run: |
-          sudo apt-get install -y -q ntfs-3g "linux-modules-extra-$(uname -r)" > /dev/null
-          sudo modprobe ntfs3
+          sudo apt-get install -y -q ntfs-3g > /dev/null
+          # GitHub's kernels come and go; not all of them have the ntfs3 driver
+          sudo modprobe ntfs3 || { sudo apt-get install -y -q "linux-modules-extra-$(uname -r)" > /dev/null && sudo modprobe ntfs3; } \
+            || echo "::warning::This runner's kernel has no ntfs3 driver, so only ntfs-3g is tested"
           sudo "$(which python)" -m pytest -q -rs tests/test_real_ntfs.py | tee /tmp/ntfs.txt
-          ! grep -q skipped /tmp/ntfs.txt
+          if grep -qw ntfs3 /proc/filesystems; then ! grep -q skipped /tmp/ntfs.txt; fi
 
   stick:
     runs-on: ubuntu-24.04
