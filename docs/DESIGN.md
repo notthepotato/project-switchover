@@ -95,9 +95,13 @@ Boot flow: firmware → shim → GRUB → `EFI/ubuntu/grub.cfg`, and then:
   plain GRUB script calling `alias`, `label`, `folder` and `hide`. These use
   GRUB's `regexp`, so `( )` captures land in `${m1}` to `${m3}`.
 - `label` rules open the ISO only when a label rule is actually reached.
-- Booting tries the ISO's own `/boot/grub/loopback.cfg` first. It then falls
-  back to built-in recipes (casper, Debian live, archiso, Fedora live,
-  single-file EFI tools), then a readable error message.
+- Ubuntu-family ISOs (casper) get our own small menu, `casper.cfg`, because
+  they need an add-on to their initrd: `live-addon/mount.ntfs` keeps the
+  stick's NTFS driver alive until the PC restarts, and makes the stick show
+  up in the live session (at `/run/switchover`).
+- Other ISOs start through their own `/boot/grub/loopback.cfg`, or else
+  built-in recipes (Debian live, archiso, Fedora live, single-file EFI tools).
+  If nothing fits, there's a readable error message.
 - `preview_aliases.py` reimplements the same logic in Python, so rules can be
   checked on Windows without rebooting. **Any change to one must be made to
   the other.** Tests cover the Python side.

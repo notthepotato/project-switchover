@@ -85,7 +85,7 @@ def get_kernel(work):
 
 def make_initrd(work):
     d = os.path.join(work, "initrd")
-    for sub in ("bin", "proc", "dev"):
+    for sub in ("bin", "proc", "dev", "usr/sbin"):   # usr/sbin: for keep-stick.img, as in a real initrd
         os.makedirs(os.path.join(d, sub), exist_ok=True)
     shutil.copy(shutil.which("busybox"), os.path.join(d, "bin", "busybox"))
     with open(os.path.join(d, "init"), "w") as f:
@@ -417,7 +417,7 @@ class Tests:
         return line
 
     def test_kubuntu(self):
-        self.boot(r"Kubuntu 24\.04\.1", "iso-scan/filename=/ISO/kubuntu-24.04.1-desktop-amd64.iso", inner=r"Start it$", addon=True)
+        self.boot(r"Kubuntu 24\.04\.1", "iso-scan/filename=/ISO/kubuntu-24.04.1-desktop-amd64.iso", inner="Start it", addon=True)
 
     def test_the_isos_own_menu(self):
         pc = self.pc()
