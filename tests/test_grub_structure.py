@@ -14,7 +14,7 @@ import unittest
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FILES = sorted(glob.glob(os.path.join(REPO, "usb", "switchover", "grub", "*.cfg"))
-               + [os.path.join(REPO, "esp", "EFI", "BOOT", "stub-grub.cfg")])
+               + [os.path.join(REPO, "esp", "EFI", "ubuntu", "grub.cfg")])
 
 
 def code_words(path):
