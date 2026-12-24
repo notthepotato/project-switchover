@@ -16,7 +16,13 @@ namespace Switchover
         {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            if (args.Length == 0) { Application.Run(new MainForm()); return 0; }
+            if (args.Length == 0)
+                using (new Mutex(true, "Switchover-Setup", out bool only))
+                {
+                    if (!only) { MessageBox.Show("Switchover Setup is already open.", "Switchover Setup"); return 0; }
+                    Application.Run(new MainForm());
+                    return 0;
+                }
             if (args[0] == "--pictures" && args.Length == 2) { MainForm.SavePictures(args[1]); return 0; }
             return Automatic(args);
         }

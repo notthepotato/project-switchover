@@ -5,6 +5,12 @@
 3. Restart to the stick.
 
 New in this version:
+- Setup never picks a drive that looks like a backup drive by itself, shows what's on each drive, and asks once more before erasing one like that.
+- It checks the plan before erasing anything: whether everything fits, and that the ISO (or Setup itself) isn't on the drive being erased.
+- Running it again doesn't make Windows' drive smaller a second time.
+- When something goes wrong, the message stays on the screen.
+
+New in 0.3.0:
 - The setup app.
 - Sticks start with Secure Boot on, with nothing to enroll.
 - Kubuntu starts from the stick. Sticks made with 0.2.0 were exFAT, which Kubuntu's startup can't read, so make those again.

@@ -35,6 +35,9 @@ namespace Switchover
         public Action<string> Log = line => { };
         public readonly List<string> Done = new List<string>(), Problems = new List<string>();
         public string Stick;
+        /// <summary>It's changing Windows now, which isn't stopped halfway.</summary>
+        public volatile bool ChangingWindows;
+        public bool MadeRoom;
         string efi;
 
         public Job(Plan plan, CancellationToken stop) { this.plan = plan; this.stop = stop; }
@@ -54,8 +57,30 @@ namespace Switchover
             Progress(what, part);
         }
 
+        /// <summary>Why the plan can't work, found before anything is erased. Null when it can.</summary>
+        public static string Obstacle(Plan plan)
+        {
+            long iso = plan.Download != null ? plan.Download.Size : 0;
+            if (plan.IsoFile != null)
+            {
+                if (!File.Exists(plan.IsoFile)) return "The ISO file isn't there any more: " + plan.IsoFile;
+                iso = new FileInfo(plan.IsoFile).Length;
+            }
+            if (plan.Keep) return null;
+            if (plan.IsoFile != null && Drives.NumberOf(plan.IsoFile) == plan.Drive.Number)
+                return "The ISO file is on the drive that would be erased. Copy it to this PC first, and choose it there.";
+            if (Drives.NumberOf(typeof(Job).Assembly.Location) == plan.Drive.Number)
+                return "Setup itself is on the drive that would be erased. Copy it to this PC and start it from there.";
+            // NTFS and Switchover take a little themselves
+            long need = iso + StickLayout.EfiBytes + (160 << 20);
+            if (plan.Drive.Size < need) return "The stick is too small. This needs one of at least " + Text.Size(need) + ".";
+            return null;
+        }
+
         public void Run()
         {
+            string obstacle = Obstacle(plan);
+            if (obstacle != null) throw new IOException(obstacle);
             if (plan.Keep)
             {
                 Stick = plan.Drive.ExistingStick;
@@ -80,6 +105,7 @@ namespace Switchover
             Drives.Flush(Stick);
             Drives.Flush(efi);
             stop.ThrowIfCancellationRequested();
+            ChangingWindows = true;
             Windows();
         }
 
@@ -205,7 +231,7 @@ namespace Switchover
         {
             if (plan.FastStartupOff) Try("Turning off Fast Startup", "Turned off Fast Startup", () => ThisPC.FastStartup = false);
             if (plan.Clock) Try("Setting the clock to work with Linux", "Set Windows to keep the clock like Linux does", () => ThisPC.ClockInUtc = true);
-            if (plan.RoomGB > 0) Try("Making room for Linux", "Made " + plan.RoomGB + " GB of room for Linux", () => ThisPC.MakeRoom(plan.RoomGB));
+            if (plan.RoomGB > 0) Try("Making room for Linux", "Made " + plan.RoomGB + " GB of room for Linux", () => { ThisPC.MakeRoom(plan.RoomGB); MadeRoom = true; });
             if (plan.PauseBitLocker) Try("Pausing BitLocker", "Paused BitLocker until Windows next starts", ThisPC.PauseBitLocker);
         }
 

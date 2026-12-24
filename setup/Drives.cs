@@ -22,7 +22,12 @@ namespace Switchover
         public bool System, Usb;
         /// <summary>The Switchover stick already on it, as a folder, or null.</summary>
         public string ExistingStick;
-        public string Letters = "";
+        public string Letters = "", Labels = "";
+        /// <summary>What's on it now, as far as Windows can tell.</summary>
+        public long Used;
+
+        /// <summary>More likely somebody's backup drive than a stick to erase.</summary>
+        public bool Precious => ExistingStick == null && (Size > 300000000000 || Used > 16000000000);
 
         public override string ToString()
         {
@@ -66,12 +71,41 @@ namespace Switchover
                         foreach (var v in volumes.Where(v => v.Disk == u.Number && v.Folder != null))
                         {
                             u.Letters += (u.Letters == "" ? "" : " ") + v.Folder.TrimEnd('\\');
+                            try
+                            {
+                                var i = new DriveInfo(v.Folder);
+                                u.Used += i.TotalSize - i.TotalFreeSpace;
+                                if (i.VolumeLabel != "") u.Labels += (u.Labels == "" ? "" : ", ") + i.VolumeLabel;
+                            }
+                            catch (IOException) { }                    // not formatted, or locked with BitLocker
+                            catch (UnauthorizedAccessException) { }
                             if (File.Exists(Path.Combine(v.Folder, @"switchover\grub\grub.cfg")) && FormatOf(v.Folder) == "NTFS")
                                 u.ExistingStick = v.Folder;
                         }
                         found.Add(u);
                     }
             return found.OrderBy(u => u.Number).ToList();
+        }
+
+        /// <summary>The number of the drive a file or folder is on, or -1.</summary>
+        public static int NumberOf(string path)
+        {
+            string root = Path.GetPathRoot(Path.GetFullPath(path));
+            return Volumes().FirstOrDefault(v => string.Equals(v.Folder, root, StringComparison.OrdinalIgnoreCase))?.Disk ?? -1;
+        }
+
+        /// <summary>
+        /// The last look before erasing, at the drive that was really opened: Windows gives a number
+        /// to another drive when one is unplugged.
+        /// </summary>
+        static void CheckOpened(SafeFileHandle h, UsbDrive drive)
+        {
+            var length = new byte[8];
+            if (!DeviceIoControl(h, 0x7405C, null, 0, length, length.Length, out _, IntPtr.Zero)) throw Error("Couldn't check the drive");    // IOCTL_DISK_GET_LENGTH_INFO
+            var about = new byte[1024];      // STORAGE_DEVICE_DESCRIPTOR
+            if (!DeviceIoControl(h, 0x2D1400, new byte[12], 12, about, about.Length, out _, IntPtr.Zero)) throw Error("Couldn't check the drive");    // IOCTL_STORAGE_QUERY_PROPERTY
+            if (Math.Abs(BitConverter.ToInt64(length, 0) - drive.Size) > 16 << 20 || (BitConverter.ToInt32(about, 28) == BusUsb) != drive.Usb)
+                throw new IOException("The drives changed. Nothing was erased. Go back and pick the stick again.");
         }
 
         static string FormatOf(string folder)
@@ -123,6 +157,7 @@ namespace Switchover
         {
             if (drive.System) throw new InvalidOperationException("That's the drive Windows runs from.");
             if (drive.SectorSize != StickLayout.Sector) throw new InvalidOperationException("This drive has an unusual sector size (" + drive.SectorSize + "), which PCs can't start from. Use another one.");
+            if (NumberOf(ThisPC.SystemDrive + "\\") == drive.Number) throw new InvalidOperationException("That's the drive Windows is on.");
             var layout = new StickLayout(drive.Size);
             var locks = new List<SafeFileHandle>();
             try
@@ -140,6 +175,7 @@ namespace Switchover
                 using (var h = CreateFile(@"\\.\PhysicalDrive" + drive.Number, 0xC0000000, 3, IntPtr.Zero, 3, 0x80000000, IntPtr.Zero))
                 {
                     if (h.IsInvalid) throw Error("Couldn't open the drive for writing");
+                    CheckOpened(h, drive);
                     log("Writing the partitions");
                     Control(h, 0x7C100);    // IOCTL_DISK_DELETE_DRIVE_LAYOUT; fails if there was none
                     using (var s = new RawStream(h)) layout.Write(s, efiImage);
