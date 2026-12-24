@@ -47,7 +47,7 @@ step-by-step instructions for each way of switching.
 | Replace Windows | **Save a bundle** | From the live session, save everything to a second USB drive, install Linux over Windows, then open the bundle. |
 | Move to a new PC | **Into this Linux account** | Connect the old Windows drive to the Linux PC. |
 
-The full walkthrough is the [setup guide](docs/SETUP.md). A shorter version
+The full walkthrough is the [setup guide](docs/SETUP.md). For trying dual boot, there is a [one-page checklist](docs/DUAL-BOOT-TEST.md). A shorter version
 also travels on the stick as [`usb/START HERE.txt`](usb/START%20HERE.txt).
 
 Safety rules the copier never breaks:

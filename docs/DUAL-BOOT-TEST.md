@@ -1,0 +1,73 @@
+# Dual-boot test, on one page
+
+For trying Switchover on a real PC that keeps Windows. Set aside about two
+hours; most of that is waiting. The [setup guide](SETUP.md) has the details.
+
+**You need:** a PC with 64-bit Windows 10 or 11, a USB stick of 8 GB or more
+(it gets erased), internet, and the charger.
+
+## Before
+
+- [ ] Copy anything you can't lose to another drive or the cloud. Then unplug
+      that drive.
+- [ ] If Windows' drive is encrypted, have the recovery key on paper or your
+      phone. Setup shows it; it's also at
+      [aka.ms/myrecoverykey](https://aka.ms/myrecoverykey).
+- [ ] Restart Windows once, so no update is half done.
+
+## 1. Make the stick (in Windows)
+
+- [ ] Run [Switchover-Setup.exe](https://github.com/notthepotato/project-switchover/releases/latest/download/Switchover-Setup.exe).
+      At "Windows protected your PC": **More info**, **Run anyway**.
+- [ ] Choose **Keep Windows and add Linux**, your stick, and **Download Kubuntu**.
+- [ ] On **This PC**, tick **Make room for Linux now**. 60 GB is comfortable.
+- [ ] Read the **Check** page, then **Erase and start**.
+- [ ] At the end, look for notes with a **!** before you go on.
+
+## 2. Start Kubuntu from the stick
+
+- [ ] Click **Restart to the stick**, then **Use a device** and the USB stick.
+      Not listed? Press F12, F11, F8 or Esc while the PC starts.
+- [ ] Pick **Kubuntu**. Leave Secure Boot on.
+- [ ] Choose **Install Kubuntu**. (**Try Kubuntu** looks around first, and has
+      an installer too.)
+
+## 3. Install it next to Windows
+
+Click through language, place and keyboard. The page that matters is
+**Partitions**:
+
+- [ ] At the top, check it's the disk Windows is on (its size, and *Windows Boot
+      Manager* in the bar below).
+- [ ] Choose **Replace a partition**, then click the grey **Free Space** in the
+      *Current* bar. "Partition" sounds scary here, but only the free space is used.
+- [ ] Look at the *After* bar: every Windows partition is still there, and
+      Kubuntu is only where the free space was.
+- [ ] **Never "Erase disk".** Not sure? **Cancel** changes nothing.
+
+![The Partitions page with the free space picked](setup/kubuntu-free-space.png)
+
+- [ ] Pick a name and password, check the summary, **Install**.
+- [ ] When it's done, restart and take the stick out when it asks.
+
+## 4. Check both
+
+- [ ] A menu lists Ubuntu and **Windows Boot Manager**. If there's no menu,
+      Kubuntu starts by itself: the next step fixes that.
+- [ ] In Kubuntu, plug the stick in, open **SWITCHOVER**, right-click, **Open
+      Terminal Here**, and run `bash Run-Switchover.sh`. If a **Dual-boot check**
+      card shows up, click **Fix**. Then bring your files over.
+- [ ] Restart and start Windows. It may ask for the BitLocker key this one time.
+- [ ] Is the clock right in both?
+
+## If something goes wrong
+
+| What | Do this |
+|---|---|
+| The PC always starts Linux | Press the boot menu key (F12, F11, F8 or Esc) and pick **Windows Boot Manager** |
+| It always starts Windows | The same key, and pick **ubuntu** |
+| You want it all gone | In Windows' Disk Management, delete the Kubuntu partition, then right-click C: and **Extend Volume** |
+| Setup says something didn't work | **Show the log**, or open `%TEMP%\Switchover-Setup.log` |
+
+**Worth writing down for a bug report:** the PC's model, what Setup's last page
+said, a photo of anything odd, and that log.
