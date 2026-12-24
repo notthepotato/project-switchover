@@ -18,8 +18,10 @@ to a different PC. It never changes anything on the Windows drive.
 The same stick is also a multi-ISO boot stick: drop Linux ISOs into a folder
 and give them friendly menu names with a plain text file.
 
-**New here? Follow the [setup guide](docs/SETUP.md)**: what you need, making
-the USB stick, and step-by-step instructions for each way of switching.
+**[Download Switchover-Setup.exe](https://github.com/notthepotato/project-switchover/releases/latest/download/Switchover-Setup.exe)**,
+run it on your Windows PC, and it does the rest: makes the USB stick, downloads
+Kubuntu onto it, and gets Windows ready. The [setup guide](docs/SETUP.md) has
+step-by-step instructions for each way of switching.
 
 > **Status: early, and not yet tested on real hardware.** Every change is
 > tested automatically: the migration tool against simulated Windows drives and
@@ -30,10 +32,12 @@ the USB stick, and step-by-step instructions for each way of switching.
 
 ## How it works
 
-1. **In Windows:** run `Get ready (run in Windows).bat` from the stick. It shows
-   your BitLocker recovery key, turns off Fast Startup, exports Wi-Fi passwords
-   and fixes the dual-boot clock, asking before each step.
-2. **Boot the stick** and pick a Kubuntu ISO from its menu.
+1. **In Windows:** run `Switchover-Setup.exe`. It makes the stick, puts Kubuntu
+   on it, shows your BitLocker recovery key, turns off Fast Startup, saves Wi-Fi
+   passwords, fixes the dual-boot clock and makes room for Linux. You choose
+   which of those, and nothing changes until you press the last button.
+2. **Start the PC from the stick** and pick Kubuntu from its menu. Secure Boot
+   can stay on.
 3. **Run `Run-Switchover.sh`** from the stick. A page opens in your browser:
    pick the Windows drive, tick what to bring, choose where it goes.
 
@@ -96,27 +100,26 @@ existing rule are named automatically. To check your rules without
 rebooting, double-click `Preview menu.bat` on Windows or run
 `python usb/switchover/tools/preview_aliases.py /path/to/stick`.
 
-## Making a stick
+**With Secure Boot on**, the menu only has Ubuntu, Kubuntu and similar ISOs that
+were added with Switchover Setup (run it again and keep what's on the stick).
+Other ISOs in the folder show up when Secure Boot is off.
+
+## Making a stick on Linux
 
 ```sh
-sudo apt install gdisk exfatprogs dosfstools grub-efi-amd64-bin \
-                 grub-efi-amd64-signed shim-signed sbsigntool openssl binutils
-sudo ./build/make-stick.sh /dev/sdX      # erases the stick; asks you to type its name
+sudo apt install gdisk ntfs-3g mtools dosfstools curl xorriso
+sudo ./build/make-stick.sh /dev/sdX kubuntu.iso   # erases the stick; asks you to type its name
 ```
 
-See [the setup guide](docs/SETUP.md#option-b-build-a-switchover-stick) for
-finding the stick's name and the first boot with Secure Boot on.
-
-This makes an exFAT partition (Windows can read and write it) and a small EFI
-partition. The EFI partition holds Ubuntu's Microsoft-signed shim and a GRUB
-signed with your own key. On each PC's first boot with Secure Boot on, enroll
-`ENROLL_THIS_KEY.cer` once in the blue MokManager screen. The private key
-stays in `~/.switchover-keys` and must never be committed.
+Both ways make an NTFS partition for files (Windows can read and write it, and
+so can Kubuntu while it starts) and a 1 GB EFI partition. The EFI partition
+holds Ubuntu's own shim and GRUB, unchanged, so Secure Boot accepts the stick
+like it accepts an Ubuntu stick.
 
 ## Repository layout
 
 ```
-usb/                         what goes on the stick's exFAT partition
+usb/                         what goes on the stick's NTFS partition
   START HERE.txt             user guide
   Run-Switchover.sh          starts the migration tool on Linux
   Get ready (run in Windows).bat
@@ -126,8 +129,10 @@ usb/                         what goes on the stick's exFAT partition
   switchover/grub/           the boot menu (grub.cfg, iso-library.cfg, boot-recipes.cfg)
   switchover/swmigrate/      the migration tool (Python, standard library only)
   switchover/tools/          preview_aliases.py, Get-ReadyToSwitch.ps1
-esp/EFI/BOOT/stub-grub.cfg   config built into our grubx64.efi
-build/make-stick.sh          stick builder
+esp/                         menu files for the stick's EFI partition
+setup/                       Switchover-Setup.exe (C#, Windows Forms); build it with setup/build.sh
+build/make-stick.sh          stick builder for Linux
+build/boot-files.sh          downloads Ubuntu's signed shim and GRUB, for both
 docs/DESIGN.md               decisions, architecture, roadmap
 tests/                       python -m unittest discover -s tests
 ```
@@ -155,9 +160,11 @@ Run it as a normal user too: root ignores file permissions.
 | Picker UI | Clicked through in headless Chrome (skipped if Playwright isn't installed) |
 | OneDrive files, junctions | Real NTFS images with the same reparse points Windows makes, opened with `ntfs-3g` and the kernel's `ntfs3` |
 | `make-stick.sh`, the boot menu, `aliases.txt`, every boot recipe | A stick is built and booted in an emulated UEFI PC, and its menu is used to start ISOs laid out like Kubuntu's, Mint's, Debian's, Arch's and Fedora's, with Ubuntu's real signed kernel |
-| Secure Boot | The same with Secure Boot on: enrolling the key in MokManager, booting, and refusing an unsigned kernel |
+| Secure Boot | The same with Secure Boot on: booting, and refusing an unsigned kernel |
+| `Switchover-Setup.exe` | Run on Windows with a virtual disk as the stick: making it, adding ISOs, keeping what's there, refusing the wrong drive, and the changes to Windows. The stick it made is then booted like the one above |
+| The real Kubuntu 26.04.1 | Started by hand from a stick image, in an emulated PC with Secure Boot on |
 | `Get-ReadyToSwitch.ps1`, `Preview menu.bat` | Run on Windows. (A test PC has no BitLocker and no Wi-Fi, so those two steps only show they're skipped properly.) |
-| **Real PCs, real distro ISOs, BitLocker** | **Not yet** |
+| **Real PCs, other real ISOs, BitLocker, Wi-Fi export** | **Not yet** |
 
 Running the migration tool needs Python 3.8+ and nothing else. Optional system
 tools it uses when present: `udisksctl`, `lsblk`, `nmcli`, `timedatectl`,
@@ -172,8 +179,8 @@ Issues and pull requests are welcome, especially:
 - boot recipes for ISOs that don't boot from the library yet
 
 By contributing, you agree that your work is licensed under GPL-3.0-or-later.
-**Never commit signing keys or anything from `usb/switchover/handoff/`**, which
-can hold Wi-Fi passwords and BitLocker keys. Both are in `.gitignore`.
+**Never commit anything from `usb/switchover/handoff/`**, which can hold Wi-Fi
+passwords and BitLocker keys.
 
 ## License
 

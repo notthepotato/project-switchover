@@ -7,11 +7,12 @@ built. Everything not marked as built is the target, not current behavior.
 
 | Part | State |
 |---|---|
-| GRUB menu + ISO library + `aliases.txt` + preview tool | Built; boot-tested in QEMU with stand-in ISOs. **Real distro ISOs and real PCs: not yet** |
+| GRUB menu + ISO library + `aliases.txt` + preview tool | Built; boot-tested in QEMU with stand-in ISOs, and once with the real Kubuntu 26.04.1. **Real PCs: not yet** |
 | Migration tool (`swmigrate`): scanner, copier, bundles, browsers, settings, Wi-Fi, fonts, apps, Steam | Built and tested against simulated Windows drives and real NTFS images |
 | Picker UI (local web page) | Built; browser-tested headless |
 | Dual-boot check (boot menu + clock) | Built and tested; the fix runs `pkexec` + `update-grub`, **needs testing on hardware** |
 | Windows "Get ready" helper | Built; run on Windows in CI (no BitLocker or Wi-Fi there) |
+| `Switchover-Setup.exe` (`setup/`) | Built; in CI it makes a stick on a virtual disk on Windows, which is then booted. **BitLocker, Wi-Fi export and real USB sticks: not yet** |
 | Stick builder `build/make-stick.sh` | Built; run in CI, and the stick it makes is booted with Secure Boot on and off |
 | Switchover's own live system | Not built. For now, put a stock Kubuntu ISO in the ISO folder and run `Run-Switchover.sh` from it |
 | Calamares installer with our look and migration step | Not built. For now, Kubuntu's own installer does the installing |
@@ -33,10 +34,11 @@ and name them with a plain text file.
 
 | Topic | Decision |
 |---|---|
-| Boot menu | Our own GRUB build and menu (not Ventoy) |
+| Boot menu | Our own menu for Ubuntu's signed GRUB (not Ventoy) |
 | ISOs on the stick | Linux ISOs and single-file EFI tools. **No Windows ISOs.** |
 | ISO names | `aliases.txt` rules, evaluated by GRUB at boot (no regeneration step) |
-| Secure Boot | Microsoft-signed shim, plus our GRUB signed with the project key. One-time key enroll per PC. |
+| Secure Boot | Ubuntu's own shim and GRUB, unchanged. No key of ours, nothing to enroll. |
+| Making the stick | `Switchover-Setup.exe` on Windows (C#, .NET Framework: one file, nothing to install), `make-stick.sh` on Linux |
 | Linux that gets installed | KDE Plasma on a Kubuntu LTS base, rebranded (for now: stock Kubuntu) |
 | Installer | Calamares with our own branding and custom modules (for now: Kubuntu's installer) |
 | Migration tool | Python 3 standard library only, so it runs on any stock live or installed system |
@@ -51,7 +53,7 @@ and name them with a plain text file.
 
 ```
 USB stick (GPT)
-├── Partition 1: exFAT, label SWITCHOVER (most of the stick)
+├── Partition 1: NTFS, label SWITCHOVER (most of the stick)
 │   ├── ISO/                      drop Linux ISOs here; subfolders = submenus
 │   ├── aliases.txt               friendly names for ISOs
 │   ├── Preview menu.bat          check aliases.txt from Windows
@@ -60,21 +62,30 @@ USB stick (GPT)
 │       ├── live/                 Switchover's live system (vmlinuz, initrd, filesystem.squashfs)
 │       ├── tools/                preview_aliases.py, Windows helper
 │       └── handoff/              data exported by the Windows helper (created at runtime)
-└── Partition 2: FAT32 EFI system partition (~64 MB)
-    └── EFI/BOOT/
+└── Partition 2: FAT32 EFI system partition (1 GB)
+    EFI/BOOT/
         ├── BOOTX64.EFI           shim (Microsoft-signed, from Ubuntu)
-        ├── grubx64.efi           our GRUB, signed with the project key
-        ├── mmx64.efi             MokManager
-        └── ENROLL_THIS_KEY.cer   project public key
+        ├── grubx64.efi           GRUB (Canonical-signed, from Ubuntu 24.04)
+        └── mmx64.efi             MokManager
+    EFI/ubuntu/grub.cfg           decides which menu to open
+    switchover/menu.cfg           the menu with Secure Boot on
+    switchover/isos/<name>/       kernel, initrd and menu entries of each prepared ISO
 ```
 
-The data partition comes first and is exFAT for three reasons. Windows shows
-it as a normal drive, so ISOs can be dragged in. It allows files over 4 GB,
-which many desktop ISOs are. And GRUB can read it.
+The data partition comes first and is NTFS. Windows shows it as a normal drive, so
+ISOs can be dragged in. It allows files over 4 GB, which many desktop ISOs are. And
+Ubuntu's startup scripts (casper) look for ISOs on it. They don't on exFAT, which
+the stick used to be: `is_supported_fs` in casper doesn't list it, and there's no
+exFAT driver in Kubuntu's initrd.
 
-Boot flow: firmware → shim → (first time on a PC: MokManager, enroll key) →
-our `grubx64.efi` → its built-in stub config finds the data partition →
-`switchover/grub/grub.cfg` → menu.
+Boot flow: firmware → shim → GRUB → `EFI/ubuntu/grub.cfg`, and then:
+
+- **Secure Boot off:** GRUB finds the data partition and opens
+  `switchover/grub/grub.cfg`, which lists the ISO folder.
+- **Secure Boot on:** GRUB doesn't read NTFS (it turns off most file systems then),
+  so it opens `switchover/menu.cfg` on the EFI partition. The kernels it starts were
+  copied there from the ISOs by Setup or `make-stick.sh`. Once the kernel runs, it
+  opens the ISO on the NTFS partition itself.
 
 ## ISO library
 
@@ -247,26 +258,17 @@ Switchover moves the data:
 
 ## Secure Boot
 
-- The stick uses Ubuntu's Microsoft-signed shim and MokManager. Our
-  `grubx64.efi` is built with `grub-mkimage`, with the stub config on GRUB's
-  built-in memory disk (`-m`; a config baked in with `-c` goes through GRUB's
-  early parser, which knows no comments and no `if`), an SBAT section
-  (`--sbat`), and every module `grub.cfg` loads listed on the command line.
-  Debian's and Ubuntu's GRUB also needs its `peimage` module there: nothing
-  asks for it, but without it the PC freezes when a signed kernel starts. Under Secure Boot GRUB won't load modules from any
-  file, not even a memdisk, so `grub-mkstandalone` isn't an option. It's then
-  signed with the project key using `sbsign`.
-- On the first boot on a PC, shim can't verify our GRUB, so MokManager opens.
-  The user picks "Enroll key from disk" → `ENROLL_THIS_KEY.cer` → reboot. This
-  happens once per PC.
-- **The private signing key is never committed.** It lives offline or as a CI
-  secret. Forks use their own key.
+- The stick uses Ubuntu's shim (Microsoft-signed), GRUB (Canonical-signed) and
+  MokManager exactly as Ubuntu ships them, pinned by SHA-256 in
+  `build/boot-files.sh`. That GRUB has a fixed set of modules, without `eval`,
+  `exfat` and `udf`, so the menus don't use them.
+- GRUB is the one from Ubuntu 24.04. From 26.04 on, Ubuntu's signed GRUB has no
+  NTFS module, so it couldn't list the ISO folder even with Secure Boot off.
 - Kubuntu ISOs in the library boot under Secure Boot: their kernels are
   Canonical-signed, and Ubuntu's shim trusts that key.
 - The live system's kernel (when it exists) is Canonical-signed too.
-- ISO library under Secure Boot: Ubuntu-family kernels boot. Other distros
-  and unsigned tools show a message asking to turn Secure Boot off for that
-  boot. A "trust this ISO" hash-enroll helper may come later.
+- ISO library under Secure Boot: Ubuntu-family ISOs boot once they're prepared. Other
+  distros and unsigned tools need Secure Boot turned off for that boot.
 - shim and GRUB builds will need updating over time as SBAT revocations land.
 
 ## Branding and trademarks
@@ -308,7 +310,7 @@ Switchover moves the data:
   shutdown may miss the newest changes. The Fast Startup warning covers the
   common case.
 
-- Other distros' initramfs may lack exFAT support and fail to find their ISO.
+- Other distros' initramfs may lack NTFS support and fail to find their ISO.
   This needs a test matrix.
 - GRUB wildcard expansion and kernel command lines struggle with spaces in
   paths (the preview tool warns).
@@ -317,4 +319,5 @@ Switchover moves the data:
 - Menu order follows the folder's on-disk order (usually copy order), not
   alphabetical.
 - Many Windows 11 PCs have device encryption (BitLocker) on by default.
-- MokManager screens vary between firmware vendors.
+- Some PCs, mostly "Secured-core" ones, don't trust Microsoft's third-party key by
+  default and refuse every Linux stick until that's changed in their settings.

@@ -99,7 +99,7 @@ namespace Switchover
         {
             FindDrives();
             FindKubuntu();
-            InBackground(ThisPC.BitLocker, b => bitlocker = b, e => bitlocker = new ThisPC.Encryption());
+            InBackground(ThisPC.BitLocker, b => { bitlocker = b; wantRoom |= Encrypted; }, e => bitlocker = new ThisPC.Encryption());
             InBackground(() => new[] { ThisPC.FastStartup, ThisPC.ClockInUtc }, r => { fastStartup = r[0]; clockUtc = r[1]; }, e => { fastStartup = clockUtc = null; });
             InBackground(() => ThisPC.RoomForLinux(), r => { room = r; wantGB = Math.Max(25, Math.Min(wantGB, r)); }, e => room = 0);
         }
@@ -454,8 +454,36 @@ namespace Switchover
         /// <summary>Things under each other, as wide as the page.</summary>
         sealed class Flow : TableLayoutPanel
         {
+            // Text wraps at the width of the page, less what's in front of it
+            readonly Panel page;
+            readonly Dictionary<Label, int> wraps = new Dictionary<Label, int>();
+
+            Label Wrap(Label l, int indent)
+            {
+                wraps[l] = indent;
+                l.AutoSize = true;
+                Fit(l);
+                return l;
+            }
+
+            void Fit(Label l)
+            {
+                using (var g = page.CreateGraphics())
+                    l.MaximumSize = new Size(Math.Max(200, page.Width - page.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth - (int)(wraps[l] * g.DpiX / 96)), 0);
+            }
+
+            void PageResized(object s, EventArgs e) { foreach (var l in wraps.Keys) Fit(l); }
+
+            protected override void Dispose(bool all)
+            {
+                page.Resize -= PageResized;
+                base.Dispose(all);
+            }
+
             public Flow(Panel page)
             {
+                this.page = page;
+                page.Resize += PageResized;
                 ColumnCount = 1;
                 ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
                 AutoSize = true;
@@ -466,9 +494,8 @@ namespace Switchover
 
             Label Add(string text, Color color, Font font, Padding margin)
             {
-                // Without a height of its own, a docked label in a table wraps and grows
-                var l = new Label { Text = text, ForeColor = color, AutoSize = true, Dock = DockStyle.Fill, Margin = margin, UseMnemonic = false };
-                if (font != null) l.Font = font;
+                var l = new Label { Text = text, ForeColor = color, Font = font ?? page.Font, Margin = margin, UseMnemonic = false };
+                Wrap(l, margin.Left + 6);
                 Controls.Add(l);
                 return l;
             }
@@ -485,7 +512,7 @@ namespace Switchover
                 row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
                 row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
                 row.Controls.Add(new Label { Text = mark, AutoSize = true, ForeColor = Accent, Margin = new Padding(0, 0, 4, 0) }, 0, 0);
-                row.Controls.Add(new Label { Text = t, AutoSize = true, ForeColor = Dark, Dock = DockStyle.Fill, Margin = Padding.Empty, UseMnemonic = false }, 1, 0);
+                row.Controls.Add(Wrap(new Label { Text = t, ForeColor = Dark, Font = page.Font, Margin = Padding.Empty, UseMnemonic = false }, 36), 1, 0);
                 Controls.Add(row);
             }
 
@@ -567,9 +594,20 @@ namespace Switchover
             }
         }
 
+        /// <summary>Fails when some text doesn't fit where it is.</summary>
+        static void CheckText(Control c, string name)
+        {
+            foreach (Control x in c.Controls) CheckText(x, name);
+            if (!(c is Label || c is ButtonBase) || !c.Visible || c.Text == "") return;
+            var need = c.GetPreferredSize(new Size(c.Width, 0));
+            if (c.Height < need.Height || c.Width < need.Width || c.Right > c.Parent.ClientSize.Width)
+                throw new InvalidOperationException("On the page \"" + name + "\" this doesn't fit: " + c.Text + " (" + c.Bounds + " in " + c.Parent.ClientSize + ", needs " + need + ")");
+        }
+
         void Picture(string folder, string name)
         {
             Application.DoEvents();
+            CheckText(this, name);
             using (var b = new Bitmap(Width, Height))
             {
                 DrawToBitmap(b, new Rectangle(0, 0, Width, Height));

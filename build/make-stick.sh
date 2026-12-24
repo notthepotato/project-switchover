@@ -110,8 +110,8 @@ run dd "if=$WORK/boot/efi.img" "of=$(part 2)" bs=1M conv=fsync status=none
 # setup/BootMenu.cs does the same.
 prepare_iso() {  # path, name on the stick
     local name="${2%.iso}" d="$WORK/iso/${2%.iso}" kernel initrd options title
-    kernel="$(xorriso -indev "$1" -find /casper -maxdepth 1 -type f -name 'vmlinuz*' 2>/dev/null | tr -d "'" | head -n1)"
-    initrd="$(xorriso -indev "$1" -find /casper -maxdepth 1 -type f -name 'initrd*' 2>/dev/null | tr -d "'" | head -n1)"
+    kernel="$(xorriso -indev "$1" -find /casper -maxdepth 1 -type f -name 'vmlinuz*' 2>/dev/null | tr -d "'" | head -n1 || true)"
+    initrd="$(xorriso -indev "$1" -find /casper -maxdepth 1 -type f -name 'initrd*' 2>/dev/null | tr -d "'" | head -n1 || true)"
     if [ -z "$kernel" ] || [ -z "$initrd" ]; then
         echo "Note: $2 only starts with Secure Boot turned off."
         return

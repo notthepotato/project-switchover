@@ -86,7 +86,8 @@ jobs:
           echo x> usb\ISO\kubuntu-24.04.1-desktop-amd64.iso
           echo.| call "usb\Preview menu.bat" > out.txt
           type out.txt
-          findstr /C:"Kubuntu 24.04.1" out.txt
+          findstr /C:"Kubuntu 24.04.1" out.txt || exit /b 1
+          del usb\ISO\kubuntu-24.04.1-desktop-amd64.iso
       - run: python -m unittest discover -s tests -p "test_preview_aliases.py"
 
   # Switchover-Setup.exe: built here, used on Windows to make a stick on a virtual disk, and that
