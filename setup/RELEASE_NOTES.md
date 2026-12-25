@@ -4,7 +4,12 @@
 2. Say how you're switching, pick a USB stick (8 GB or bigger, it gets erased) and let it download Kubuntu.
 3. Restart to the stick.
 
-New in this version, about not losing anything (update sticks you already made: run Setup, pick the stick, and keep what's on it):
+New in this version (sticks made with 0.3.5 are fine as they are):
+- The last page says to take a photo of the next steps, because it's gone after the restart.
+- Setup explains better how to make a BitLocker recovery key when there is none.
+- The BitLocker steps are now tested on a really encrypted drive: finding the key, making the drive smaller, and leaving it alone while Windows is still encrypting it.
+
+New in 0.3.5, about not losing anything (update sticks made before it: run Setup, pick the stick, and keep what's on it):
 - Setup asks twice before erasing a drive that Windows can't read, such as an encrypted backup drive or one from a Mac. It used to look empty.
 - A Switchover stick that's already plugged in is kept by default, not erased.
 - You can't get past the page about BitLocker before Setup has looked, or without a recovery key unless you say so.

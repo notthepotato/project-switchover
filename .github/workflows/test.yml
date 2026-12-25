@@ -128,23 +128,9 @@ jobs:
         with:
           name: test-isos
           path: isos
-      - name: BitLocker, on another virtual disk
-        continue-on-error: true
-        shell: powershell
-        run: .\tests\bitlocker_test.ps1 -Exe .\Switchover-Setup.exe -Out bitlocker
       - name: Make a stick on a virtual disk
         shell: powershell
         run: .\tests\setup_test.ps1 -Exe .\Switchover-Setup.exe -Isos isos -Out out
-      - name: Pictures in the log (temporary)
-        if: always()
-        shell: powershell
-        run: |
-          foreach ($f in Get-ChildItem out\pictures\*.png) {
-            $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes($f.FullName))
-            Write-Host "@@PIC $($f.Name)"
-            for ($i = 0; $i -lt $b.Length; $i += 4000) { Write-Host ("@@" + $b.Substring($i, [Math]::Min(4000, $b.Length - $i))) }
-          }
-          Write-Host "@@END"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -158,6 +144,9 @@ jobs:
           path: out/stick.vhd
           compression-level: 1
           retention-days: 3
+      - name: The BitLocker steps
+        shell: powershell
+        run: .\tests\bitlocker_test.ps1 -Exe .\Switchover-Setup.exe -Out bitlocker
 
   setup-stick-boots:
     needs: setup-on-windows

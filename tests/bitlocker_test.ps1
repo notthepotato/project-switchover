@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 notthepotato and contributors
 #
-# Setup's BitLocker steps, on a virtual disk that stands in for Windows' own drive.
-# For throwaway test machines. Setup takes "Windows' drive" from %SystemDrive%.
+# Setup's BitLocker steps, mostly on a virtual disk that stands in for Windows' own drive.
+# For throwaway test machines: it starts encrypting drive C:. Setup takes "Windows' drive" from %SystemDrive%.
 param([string]$Exe, [string]$Out)
 $ErrorActionPreference = 'Stop'
 $Out = (New-Item -ItemType Directory -Force $Out).FullName
@@ -10,9 +10,10 @@ $Exe = (Resolve-Path $Exe).Path
 
 function Check($What, [bool]$Ok) { if ($Ok) { Write-Host "ok    $What" } else { throw "FAIL  $What" } }
 
+$Drive = 'W:'      # what Setup takes for Windows' drive
 function Setup([string]$Log, [int]$Expect, [string[]]$Options) {
     $Log = Join-Path $Out $Log
-    $env:SystemDrive = 'W:'
+    $env:SystemDrive = $Drive
     $p = Start-Process $Exe -ArgumentList (@('--log', "`"$Log`"") + $Options) -PassThru
     $env:SystemDrive = 'C:'
     if (-not $p.WaitForExit(600000)) { $p.Kill(); Get-Content $Log; throw 'it hangs' }
@@ -66,17 +67,18 @@ Check 'the key opens it, and the file is intact' ((Get-FileHash W:\mine.bin).Has
 chkdsk W: | Out-Host
 Check 'chkdsk finds nothing wrong' ($LASTEXITCODE -eq 0)
 
-$env:SystemDrive = 'W:'
-$p = Start-Process $Exe -PassThru -Wait -ArgumentList '--log', "`"$Out\pause.log`"", '--any-disk', '--disk', $stick, '--keep', '--pause-bitlocker'
-$env:SystemDrive = 'C:'
-Get-Content "$Out\pause.log" | Out-Host
-manage-bde -status W: | Out-Host
-manage-bde -protectors -enable W: | Out-Host
-# (exploring) what Windows answers for each count, then what Setup does
-$v = Get-CimInstance -Namespace root\CIMV2\Security\MicrosoftVolumeEncryption -ClassName Win32_EncryptableVolume -Filter "DriveLetter='W:'"
-foreach ($c in 1, 0) {
-    $r = Invoke-CimMethod -InputObject $v -MethodName DisableKeyProtectors -Arguments @{DisableCount = [uint32]$c}
-    Write-Host ("count $c -> 0x{0:X}, protection {1}" -f $r.ReturnValue, (Get-BitLockerVolume W:).ProtectionStatus)
-    Invoke-CimMethod -InputObject $v -MethodName EnableKeyProtectors | Out-Host
-}
-"select vdisk file=`"$Out\stick.vhd`"`r`ndetach vdisk`r`nselect vdisk file=`"$Out\windows.vhdx`"`r`ndetach vdisk" | diskpart | Out-Host
+"select vdisk file=`"$Out\stick.vhd`"`r`ndetach vdisk`r`nselect vdisk file=`"$Out\windows.vhdx`"`r`ndetach vdisk`r`nselect vdisk file=`"$Out\stick.vhd`"`r`nattach vdisk" | diskpart | Out-Host
+$stick = @(Get-Disk | Where-Object FriendlyName -like '*Virtual Disk*' | Where-Object Size -eq 4GB)[0].Number
+
+# Pausing. Windows only does that on the drive it runs from, so this needs the test machine's own C:
+manage-bde -on C: -RecoveryPassword -UsedSpaceOnly -SkipHardwareTest | Out-Host
+manage-bde -pause C: | Out-Host
+$c = Get-CimInstance -Namespace root\CIMV2\Security\MicrosoftVolumeEncryption -ClassName Win32_EncryptableVolume -Filter "DriveLetter='C:'"
+function Pauses { (Invoke-CimMethod -InputObject $c -MethodName GetSuspendCount).SuspendCount }
+Write-Host "suspend count before: $(Pauses)"
+$Drive = 'C:'
+$log = Setup 'pause.log' 0 @('--any-disk', '--disk', $stick, '--keep', '--pause-bitlocker')
+Write-Host "suspend count after: $(Pauses)"
+Check 'BitLocker is paused for one start of Windows' ((Pauses) -eq 1)
+"select vdisk file=`"$Out\stick.vhd`"`r`ndetach vdisk" | diskpart | Out-Host
+Write-Host 'All good'
