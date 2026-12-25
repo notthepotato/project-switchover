@@ -28,7 +28,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import __version__, apps as apps_mod, browsers, wifi as wifi_mod
 from .disks import is_read_only_mount
-from .fsutil import Flusher, filesystem_type, human, is_junk, is_within, plural, walk_files
+from .fsutil import Flusher, filesystem_type, human, is_junk, is_within, physical_disks, plural, walk_files
 from .linuxenv import SettingsApplier, guess_image_ext, is_live_session, xdg_dirs
 from .model import (CATEGORIES, FOLDER_CATEGORIES, LABELS, BrowserProfile, Inventory, OtherFolder, Selection,
                     SteamGame, Stats, WindowsUser, inventory_from_dict)
@@ -44,6 +44,8 @@ OTHER_WHERE = {"profile": "", "drive": "Drive", "shared": "Shared"}
 BUNDLE_FORMAT = "switchover-bundle"
 HOME_MARGIN = 1024 ** 3        # keep 1 GB free in the Linux home
 BUNDLE_MARGIN = 50 * 1024 ** 2
+SAME_DISK = ("The bundle is on the same disk as Windows. If you choose \"Erase disk\" when you install Linux, the bundle "
+             "is ERASED TOO. Use a USB drive instead.")
 
 
 class Cancelled(Exception):
@@ -73,6 +75,7 @@ class Progress:
     error_count: int = 0
     errors: List[str] = field(default_factory=list)
     results: List[Dict[str, Any]] = field(default_factory=list)
+    keep_windows: List[str] = field(default_factory=list)   # why this bundle alone isn't enough to erase Windows
     report_dir: str = ""
     log_path: str = ""
     started: float = 0.0
@@ -578,12 +581,29 @@ class Migration:
         if not enough:
             problems.append(f"Not enough space: this needs {human(total - there)} plus {human(margin)} to spare, "
                             f"but only {human(free)} is free at {self.target.root}.")
+        if self._same_disk():
+            warnings.append(SAME_DISK)
         if self.inv.kind == "windows" and self.inv.windows.hibernated:
             warnings.append("Windows was hibernated or shut down with Fast Startup, so the newest changes may be missing.")
         return {"items": items, "total_bytes": total, "total_files": sum(i["files"] for i in items),
                 "free_bytes": free, "ok": not problems, "problems": problems, "warnings": warnings,
                 "target": {"kind": self.target.kind, "root": self.target.root,
                            "report_dir": self.target.report_dir}}
+
+    def _same_disk(self) -> bool:
+        """Is the bundle going on another partition of the disk Windows is on?"""
+        return (self.target.kind == "bundle" and self.inv.kind == "windows"
+                and bool(physical_disks(self.target.root) & physical_disks(self.inv.root)))
+
+    def _keep_windows(self) -> List[str]:
+        out = [SAME_DISK] if self._same_disk() else []
+        manifest = _read_manifest(self.target.root) or {"inventory": {}}
+        saved = {u.get("name") for u in manifest["inventory"].get("users") or []} - set(_unfinished(manifest))
+        others = [u.name for u in self.inv.users if u.name not in saved]
+        if self.inv.kind == "windows" and others:
+            out.append(f"Not in this bundle yet: the Windows account{'' if len(others) == 1 else 's'} {', '.join(others)}. "
+                       "To keep those files too, run Switchover again and save them to the same folder.")
+        return out
 
     def _already_copied(self) -> int:
         """Bytes of the picked folders and games that an earlier run already copied."""
@@ -700,6 +720,7 @@ class Migration:
             if self.target.kind == "bundle":
                 if self.sel.check:
                     self._check()
+                p.keep_windows = self._keep_windows()
                 if p.verified is not False:
                     self._delete_exports(self._wifi_done)
             p.phase = "done"

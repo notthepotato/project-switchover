@@ -4,7 +4,16 @@
 2. Say how you're switching, pick a USB stick (8 GB or bigger, it gets erased) and let it download Kubuntu.
 3. Restart to the stick.
 
-New in this version (update sticks you already made: run Setup, pick the stick, and keep what's on it):
+New in this version, about not losing anything (update sticks you already made: run Setup, pick the stick, and keep what's on it):
+- Setup asks twice before erasing a drive that Windows can't read, such as an encrypted backup drive or one from a Mac. It used to look empty.
+- A Switchover stick that's already plugged in is kept by default, not erased.
+- You can't get past the page about BitLocker before Setup has looked, or without a recovery key unless you say so.
+- Setup doesn't make Windows' drive smaller on a nearly empty battery, or while Windows is encrypting it.
+- The last page says so when there's no room for Linux yet, and which choices in Kubuntu's installer are safe.
+- Saving a bundle warns when it's on the same disk as Windows, and names the Windows accounts that aren't in it yet.
+- Setup doesn't download a Kubuntu again that's on the stick already, and an interrupted copy no longer leaves a broken menu entry.
+
+New in 0.3.4:
 - BitLocker recovery keys work with or without dashes, and typos are pointed out.
 - A drive with paused BitLocker opens in Switchover without a key.
 - Setup notices when Windows is still encrypting or decrypting its drive, which Linux can't read, and doesn't resize it then.

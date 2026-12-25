@@ -23,7 +23,7 @@ function Setup([string]$Log, [int]$Expect, [string[]]$Options) {
 # Pictures of the window, to look at
 $p = Start-Process $Exe -ArgumentList '--pictures', "`"$Out\pictures`"" -PassThru
 if (-not $p.WaitForExit(60000)) { $p.Kill(); throw 'taking pictures hangs' }
-Check 'a picture of every page' (@(Get-ChildItem "$Out\pictures\*.png").Count -eq 9)
+Check 'a picture of every page' (@(Get-ChildItem "$Out\pictures\*.png").Count -eq 10)
 
 $vhd = "$Out\stick.vhd"
 "create vdisk file=`"$vhd`" maximum=4096 type=expandable`r`nselect vdisk file=`"$vhd`"`r`nattach vdisk" | diskpart | Out-Host
@@ -101,6 +101,22 @@ Check 'it says Arch needs Secure Boot off' ($log -match 'only starts with Secure
 Check 'what was on it is still there' ((Test-Path "$stick\my file.txt") -and (Get-Content -Raw "$stick\aliases.txt") -match '# mine')
 Check 'missing files are back' (Test-Path "$stick\START HERE.txt")
 Check 'four ISOs' (@(Get-ChildItem "$stick\ISO\*.iso").Count -eq 4)
+
+# An ISO that's on the stick already, and one whose kernel was cut off halfway last time
+$log = Setup 'keep-same.log' 0 @('--any-disk', '--disk', $n, '--keep', '--iso', "`"$stick\ISO\linuxmint-22-cinnamon-64bit.iso`"")
+Check 'it does not copy an ISO onto itself' ($log -notmatch 'Copying linuxmint' -and (Test-Path "$stick\ISO\linuxmint-22-cinnamon-64bit.iso"))
+$mount = (New-Item -ItemType Directory -Force "$Out\efi").FullName
+$efi = "$mount\switchover\isos\kubuntu-24.04.1-desktop-amd64"
+$part = Get-Partition -DiskNumber $n | Where-Object Type -eq 'System'
+$part | Add-PartitionAccessPath -AccessPath $mount
+$size = (Get-Item "$efi\initrd").Length
+Remove-Item "$efi\entry.cfg"
+Set-Content "$efi\initrd" 'half'
+$part | Remove-PartitionAccessPath -AccessPath $mount
+Setup 'keep-halfway.log' 0 @('--any-disk', '--disk', $n, '--keep') | Out-Null
+$part | Add-PartitionAccessPath -AccessPath $mount
+Check 'the kernel is whole again' ((Get-Item "$efi\initrd").Length -eq $size -and (Test-Path "$efi\entry.cfg"))
+$part | Remove-PartitionAccessPath -AccessPath $mount
 
 # More room than there is
 $before = (Get-Partition -DriveLetter C).Size

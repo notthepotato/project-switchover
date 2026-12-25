@@ -454,7 +454,7 @@ function schedulePlan(box, start, delay = 400) {
       h("div", { class: "row" }, h("b", { class: "grow" }, "Total: " + human(p.total_bytes) + " · " + plural(p.total_files, "file")),
         h("span", { class: "muted" }, human(p.free_bytes) + " free there")),
       ...p.items.map(i => h("div", { class: "row small" }, h("span", { class: "grow" }, i.label), h("span", { class: "muted" }, human(i.bytes))))),
-      ...p.warnings.map(w => note(w.includes("NOT be copied") ? "bad" : "warn", w)), ...p.problems.map(w => note("bad", w)));
+      ...p.warnings.map(w => note(/NOT be copied|ERASED TOO/.test(w) ? "bad" : "warn", w)), ...p.problems.map(w => note("bad", w)));
     start.disabled = !p.ok;
   }, delay);
 }
@@ -505,15 +505,17 @@ function doneScreen(p) {
     "Fix what's described above, then choose Try again. What's already copied is skipped.",
   ] : [
     missing ? "Before you erase Windows, make sure you don't need the files that weren't copied." : null,
-    p.verified ? "Everything in the bundle was read back and is intact, so it's ready for installing Linux."
+    p.verified ? "Everything in the bundle was read back and is intact" + (p.keep_windows.length ? "." : ", so it's ready for installing Linux.")
       : "The bundle wasn't checked. Before erasing Windows, open a few files in it, or run: bash Run-Switchover.sh check <the bundle folder>",
-    "Eject the drive in the file manager before unplugging it.",
+    "Eject the drive in the file manager, and unplug it before you install Linux.",
+    "\"Erase disk\" in the installer wipes the whole disk, also other drives on it such as D:. Only what you picked is in the bundle.",
     "After installing, plug this drive in, run Switchover and open the bundle folder.",
     "The bundle has your Wi-Fi passwords in it if you brought them. Delete it once you've imported it.",
   ];
   show(3, h("h1", {}, title),
     p.message ? note(p.phase === "done" ? "info" : p.phase === "failed" ? "bad" : "warn", p.message) : null,
     bad ? note("bad", "Some files came back from the drive damaged or not at all. The drive may be failing, or a fake that holds less than it says.") : null,
+    ...(bad ? [] : p.keep_windows.map(t => note("bad", "Don't erase Windows yet. " + t))),
     results.length ? h("div", { class: "card" }, ...results) : null,
     p.errors.length ? h("details", { class: "card" }, h("summary", {}, plural(p.error_count, "file") + " had problems"),
       h("ul", { class: "small" }, ...p.errors.slice(0, 50).map(e => h("li", {}, e)))) : null,

@@ -228,7 +228,8 @@ and `--dry-run` shows the plan without copying anything.
 6. **Install Kubuntu.**
    - **Unplug the bundle drive first**, so it can't be erased by mistake.
    - Install Kubuntu, choosing to erase the disk. **This deletes Windows and
-     everything on that drive.**
+     everything on that disk**, also other drives on it such as D:, and other
+     Windows accounts. Only what you picked is in the bundle.
 7. **Bring your stuff back.** Start your new Kubuntu, plug in both drives and
    run Switchover. Under **Or open a folder**, enter the bundle's folder, then
    choose **Into this Linux account**.

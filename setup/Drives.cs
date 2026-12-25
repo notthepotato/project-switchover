@@ -26,8 +26,11 @@ namespace Switchover
         /// <summary>What's on it now, as far as Windows can tell.</summary>
         public long Used;
 
+        /// <summary>There's something on it that Windows can't show: encrypted, or from a Mac or Linux PC.</summary>
+        public bool Unreadable;
+
         /// <summary>More likely somebody's backup drive than a stick to erase.</summary>
-        public bool Precious => ExistingStick == null && (Size > 300000000000 || Used > 16000000000);
+        public bool Precious => Unreadable || Used > 16000000000 || (ExistingStick == null && Size > 300000000000);
 
         public override string ToString()
         {
@@ -68,20 +71,25 @@ namespace Switchover
                         };
                         // An empty card reader is a drive of size 0. The drive Windows runs from is never offered.
                         if (u.Size <= 0 || u.System || !(u.Usb || any)) continue;
+                        long readable = 0;
                         foreach (var v in volumes.Where(v => v.Disk == u.Number && v.Folder != null))
                         {
                             u.Letters += (u.Letters == "" ? "" : " ") + v.Folder.TrimEnd('\\');
                             try
                             {
                                 var i = new DriveInfo(v.Folder);
+                                readable += i.TotalSize;
                                 u.Used += i.TotalSize - i.TotalFreeSpace;
                                 if (i.VolumeLabel != "") u.Labels += (u.Labels == "" ? "" : ", ") + i.VolumeLabel;
                             }
-                            catch (IOException) { }                    // not formatted, or locked with BitLocker
-                            catch (UnauthorizedAccessException) { }
+                            catch (IOException) { u.Unreadable = true; }                    // not formatted, or locked with BitLocker
+                            catch (UnauthorizedAccessException) { u.Unreadable = true; }
+                            catch (ArgumentException) { u.Unreadable = true; }              // it shows up as a folder, not a drive letter
                             if (File.Exists(Path.Combine(v.Folder, @"switchover\grub\grub.cfg")) && FormatOf(v.Folder) == "NTFS")
                                 u.ExistingStick = v.Folder;
                         }
+                        // Partitions without a drive letter. (A small one is normal: an EFI partition.)
+                        if (Convert.ToInt64(d["AllocatedSize"] ?? 0) - readable > 2000000000 + u.Size / 50) u.Unreadable = true;
                         found.Add(u);
                     }
             return found.OrderBy(u => u.Number).ToList();
@@ -118,7 +126,7 @@ namespace Switchover
             public string Path;      // \\?\Volume{...}\
             public string Folder;    // E:\, or null
             public int Disk;
-            public long Start;
+            public long Start, Length;
         }
 
         public static List<Volume> Volumes()
@@ -138,6 +146,7 @@ namespace Switchover
                     {
                         v.Disk = BitConverter.ToInt32(b, 8);
                         v.Start = BitConverter.ToInt64(b, 16);
+                        v.Length = BitConverter.ToInt64(b, 24);
                     }
                 }
                 var paths = new char[1024];
@@ -186,7 +195,8 @@ namespace Switchover
 
             for (int i = 0; i < 120; i++)
             {
-                var v = Volumes().FirstOrDefault(x => x.Disk == drive.Number && x.Start == layout.DataStart);
+                // The size too: another stick plugged in now could get the same number, and most start at the same place
+                var v = Volumes().FirstOrDefault(x => x.Disk == drive.Number && x.Start == layout.DataStart && x.Length == layout.DataSize);
                 if (v != null) return v;
                 Thread.Sleep(500);
             }

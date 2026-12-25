@@ -226,10 +226,10 @@ def tree_stats(root: Optional[str], exclude: Iterable[str] = ()) -> Stats:
     return s
 
 
-def filesystem_type(path: str) -> str:
-    """The type of the file system path is (or will be) on, e.g. "vfat". "" if unknown."""
+def _mount_of(path: str) -> Tuple[str, str]:
+    """(type, device) of the file system path is (or will be) on. Empty if unknown."""
     path = os.path.realpath(path)
-    best, fstype = "", ""
+    best, fstype, device = "", "", ""
     try:
         with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as f:
             for line in f:
@@ -239,10 +239,38 @@ def filesystem_type(path: str) -> str:
                     continue
                 mp = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), fields[4])
                 if (path == mp or path.startswith(mp.rstrip("/") + "/")) and len(mp) >= len(best):
-                    best, fstype = mp, right.split()[0]
+                    best, (fstype, device) = mp, right.split()[:2]
     except OSError:
-        return ""
-    return fstype
+        return "", ""
+    return fstype, device
+
+
+def filesystem_type(path: str) -> str:
+    """The type of the file system path is (or will be) on, e.g. "vfat". "" if unknown."""
+    return _mount_of(path)[0]
+
+
+def physical_disks(path: str, sys_block: str = "/sys/class/block") -> Set[str]:
+    """The names of the disks path is on, e.g. {"nvme0n1"}, also through BitLocker.
+    Empty if unknown."""
+    device = _mount_of(path)[1]
+    if not device.startswith("/dev/"):
+        return set()
+    found: Set[str] = set()
+    todo = [os.path.basename(os.path.realpath(device))]
+    while todo:
+        folder = os.path.realpath(os.path.join(sys_block, todo.pop()))
+        try:
+            below = os.listdir(os.path.join(folder, "slaves"))
+        except OSError:
+            below = []
+        if below:
+            todo += below
+        elif os.path.exists(os.path.join(folder, "partition")):
+            found.add(os.path.basename(os.path.dirname(folder)))
+        elif os.path.isdir(folder):
+            found.add(os.path.basename(folder))
+    return found
 
 
 class Flusher:

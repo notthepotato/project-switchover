@@ -23,6 +23,8 @@ namespace Switchover
         public bool Wifi, FastStartupOff, Clock, PauseBitLocker, SaveKey;
         public int RoomGB;
         public string RecoveryKey;
+
+        public Plan Copy() { return (Plan)MemberwiseClone(); }
     }
 
     /// <summary>Carries out a plan. Everything that can go wrong with the stick comes before any change to Windows.</summary>
@@ -142,8 +144,23 @@ namespace Switchover
             string folder = Path.Combine(Stick, "ISO"), to = Path.Combine(folder, name), part = to + ".part";
             Directory.CreateDirectory(folder);
             long size = plan.Download != null ? plan.Download.Size : new FileInfo(plan.IsoFile).Length;
-            long there = File.Exists(to) ? new FileInfo(to).Length : 0;
-            if (new DriveInfo(Stick).AvailableFreeSpace + there < size + (64 << 20)) throw new IOException("There isn't enough space on the stick for " + name + " (" + Text.Size(size) + ").");
+            if (File.Exists(part)) File.Delete(part);      // from a time the stick was pulled out
+            if (plan.IsoFile != null && string.Equals(Path.GetFullPath(plan.IsoFile), Path.GetFullPath(to), StringComparison.OrdinalIgnoreCase))
+            {
+                Menu(name, to);      // it's the one on the stick
+                return;
+            }
+            if (plan.Download != null && File.Exists(to) && new FileInfo(to).Length == size)
+            {
+                if (HashOnStick(to, size) == plan.Download.Sha256)
+                {
+                    Done.Add(name + " was already on the stick, and is intact");
+                    Menu(name, to);
+                    return;
+                }
+                File.Delete(to);     // damaged
+            }
+            if (new DriveInfo(Stick).AvailableFreeSpace < size + (64 << 20)) throw new IOException("There isn't enough space on the stick for " + name + " (" + Text.Size(size) + ").");
 
             string what = (plan.Download != null ? "Downloading " : "Copying ") + name;
             Step(what, 0);
@@ -183,20 +200,7 @@ namespace Switchover
                     throw new IOException("The download doesn't match Ubuntu's checksum, so it's damaged. Try again.");
 
                 // Bad and fake sticks take everything and give back something else
-                string check = "Checking what's on the stick";
-                Step(check, 0);
-                using (var hash = SHA256.Create())
-                {
-                    long done = 0;
-                    Drives.ReadUncached(part, (b, n) =>
-                    {
-                        stop.ThrowIfCancellationRequested();
-                        hash.TransformBlock(b, 0, n, null, 0);
-                        Progress(check, (double)(done += n) / size);
-                    });
-                    hash.TransformFinalBlock(new byte[0], 0, 0);
-                    if (Hex(hash.Hash) != Hex(sum)) throw new IOException("The stick didn't keep what was written to it. It's broken, or smaller than it claims. Use another one.");
-                }
+                if (HashOnStick(part, size) != Hex(sum)) throw new IOException("The stick didn't keep what was written to it. It's broken, or smaller than it claims. Use another one.");
                 if (File.Exists(to)) File.Delete(to);
                 File.Move(part, to);
             }
@@ -206,6 +210,29 @@ namespace Switchover
                 throw;
             }
             Done.Add((plan.Download != null ? "Downloaded " : "Copied ") + name + " and checked it");
+            Menu(name, to);
+        }
+
+        string HashOnStick(string file, long size)
+        {
+            string check = "Checking what's on the stick";
+            Step(check, 0);
+            using (var hash = SHA256.Create())
+            {
+                long done = 0;
+                Drives.ReadUncached(file, (b, n) =>
+                {
+                    stop.ThrowIfCancellationRequested();
+                    hash.TransformBlock(b, 0, n, null, 0);
+                    Progress(check, (double)(done += n) / size);
+                });
+                hash.TransformFinalBlock(new byte[0], 0, 0);
+                return Hex(hash.Hash);
+            }
+        }
+
+        void Menu(string name, string to)
+        {
             Step("Adding " + name + " to the boot menu");
             if (!BootMenu.Prepare(to, efi))
                 Problems.Add(name + " only starts with Secure Boot turned off in the PC's firmware settings.");

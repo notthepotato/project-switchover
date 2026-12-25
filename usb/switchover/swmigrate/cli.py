@@ -162,6 +162,8 @@ def run_migration(args, inv: Inventory, target) -> int:
         print(p.message)
     for r in p.results:
         print(f"  {'OK' if r['ok'] else '!!'} {r['label']}: {r['message']}")
+    for w in p.keep_windows:
+        print(f"  !! Before you erase Windows: {w}")
     if p.log_path:
         print(f"\nLog: {p.log_path}")
     return 0 if p.phase == "done" and not p.error_count else 1

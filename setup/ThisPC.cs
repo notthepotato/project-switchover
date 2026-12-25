@@ -145,6 +145,11 @@ namespace Switchover
         public static void MakeRoom(int gb, char? drive = null)
         {
             char letter = drive ?? SystemDrive[0];
+            var power = System.Windows.Forms.SystemInformation.PowerStatus;
+            if (power.PowerLineStatus == System.Windows.Forms.PowerLineStatus.Offline && power.BatteryLifePercent < 0.3f)
+                throw new IOException("the battery is low, and this must not be cut off halfway. Drive " + letter + ": wasn't changed. Plug in the charger and run Setup again.");
+            // Windows can have started on it since Setup looked
+            if (BitLocker().Halfway) throw new IOException("Windows is encrypting or decrypting its drive now. Its size wasn't changed. Run Setup again when that's done.");
             // Making the stick can take an hour, and the drive may have filled up since
             int room = RoomForLinux(letter);
             if (room < gb) throw new IOException("drive " + letter + ": can only give up " + room + " GB now. Its size wasn't changed.");

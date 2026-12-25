@@ -25,7 +25,11 @@ STEP 2 - PICK HOW YOU'RE SWITCHING
 ----------------------------------
 A) KEEP WINDOWS TOO (dual boot)
    1. Boot the stick, pick Kubuntu and start the installer. When it asks
-      about the disk, choose the option to install alongside Windows. (To put
+      about the disk:
+        - If Setup made room for Linux: choose "Replace a partition" and click
+          the grey free space, never one of Windows' partitions.
+        - Otherwise: choose the option to install alongside Windows.
+      NEVER choose "Erase disk": that deletes Windows and your files. (To put
       Linux, or just its boot files, on a second drive, choose manual
       partitioning and pick that drive.)
    2. Start your new Linux, plug in this stick, open it in the file manager
@@ -42,8 +46,12 @@ B) REPLACE WINDOWS
       to bring, choose "Save a bundle" and pick a folder on that drive.
    4. Wait until it has read the bundle back and says it's intact, and look at
       what it says wasn't copied. If it says the bundle isn't safe, DON'T erase
-      Windows: use a different drive. Then install Kubuntu over Windows.
-   5. In your new Linux, run Switchover again and open the bundle folder.
+      Windows: use a different drive.
+   5. Unplug the drive with the bundle, so it can't be erased by mistake. Then
+      install Kubuntu over Windows. "Erase disk" wipes the whole disk, also
+      other drives on it such as D:.
+   6. In your new Linux, plug it in again, run Switchover again and open the
+      bundle folder.
 
 C) OLD WINDOWS DRIVE -> NEW LINUX PC
    Connect the old drive (inside the PC or with a USB adapter), run

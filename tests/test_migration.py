@@ -325,6 +325,42 @@ class Copying(Base):
             with mock.patch.object(migrate, "is_read_only_mount", lambda p: True):
                 self.assertIn("read-only", " ".join(plan(True)["problems"]))
 
+    def test_bundle_on_the_disk_of_windows_warns(self):
+        disks_of = {"win": {"nvme0n1"}, "b": {"nvme0n1"}, "usb": {"sda"}}
+        with mock.patch.object(migrate, "physical_disks", lambda p: disks_of[os.path.basename(p)]):
+            for name, same in (("b", True), ("usb", False)):
+                m = self.migration(self.scan(), Selection(user="Alex", categories=["desktop"]),
+                                   target=migrate.BundleTarget(os.path.join(self.tmp, name)))
+                self.assertEqual(migrate.SAME_DISK in m.plan()["warnings"], same)
+                p = m.run()
+                self.assertEqual((p.phase, migrate.SAME_DISK in p.keep_windows), ("done", same))
+
+    def test_physical_disks(self):
+        block = os.path.join(self.tmp, "block")
+        dev = os.path.join(self.tmp, "devices")
+        put(dev, "nvme0n1/nvme0n1p3/partition", "3")
+        os.makedirs(os.path.join(dev, "dm-0", "slaves", "nvme0n1p3"))
+        os.makedirs(os.path.join(dev, "sda"))
+        os.makedirs(block)
+        for name, to in (("nvme0n1p3", "nvme0n1/nvme0n1p3"), ("dm-0", "dm-0"), ("sda", "sda")):
+            os.symlink(os.path.join(dev, to), os.path.join(block, name))
+        for source, want in (("/dev/nvme0n1p3", {"nvme0n1"}), ("/dev/dm-0", {"nvme0n1"}), ("/dev/sda", {"sda"}),
+                             ("tmpfs", set()), ("/dev/gone", set())):
+            with mock.patch.object(fsutil, "_mount_of", lambda p: ("ntfs", source)):
+                self.assertEqual(fsutil.physical_disks("/x", block), want, source)
+
+    @mock.patch.object(migrate, "physical_disks", lambda p: set())
+    def test_bundle_names_the_accounts_it_lacks(self):
+        put(self.win, "Users/Sam/Desktop/plans.txt", "x")
+        inv = self.scan()
+        self.assertEqual({u.name for u in inv.users}, {"Alex", "Sam"})
+        target = migrate.BundleTarget(os.path.join(self.tmp, "b"))
+        first = self.migration(inv, Selection(user="Alex", categories=["desktop"]), target=target).run()
+        self.assertIn("Sam", " ".join(first.keep_windows))
+        self.assertNotIn("Alex", " ".join(first.keep_windows))
+        second = self.migration(inv, Selection(user="Sam", categories=["desktop"]), target=target).run()
+        self.assertEqual((second.phase, second.keep_windows), ("done", []))
+
     def test_destination_inside_windows_refused(self):
         m = self.migration(self.scan(), target=migrate.BundleTarget(os.path.join(self.win, "bundle")))
         self.assertFalse(m.plan()["ok"])

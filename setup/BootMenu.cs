@@ -126,9 +126,17 @@ namespace Switchover
                 string kernel = r.First("casper", "vmlinuz"), initrd = r.First("casper", "initrd");
                 if (kernel == null || initrd == null) return false;
                 Directory.CreateDirectory(folder);
-                r.Extract(kernel, folder + Sep + "vmlinuz");
-                r.Extract(initrd, folder + Sep + "initrd");
-                WriteEntries(folder, file, r);
+                try
+                {
+                    r.Extract(kernel, folder + Sep + "vmlinuz");
+                    r.Extract(initrd, folder + Sep + "initrd");
+                    WriteEntries(folder, file, r);     // last: without it, Refresh knows the rest may be incomplete
+                }
+                catch
+                {
+                    try { Directory.Delete(folder, true); } catch (Exception) { }
+                    throw;
+                }
             }
             return true;
         }
@@ -141,7 +149,12 @@ namespace Switchover
             {
                 string iso = Path.Combine(isos, Path.GetFileName(d) + ".iso");
                 if (!File.Exists(iso)) { Directory.Delete(d, true); continue; }
-                try { using (var r = new IsoReader(iso)) WriteEntries(d, Path.GetFileName(iso), r); }
+                try
+                {
+                    // Cut off halfway last time: half a kernel must not get into the menu
+                    if (!File.Exists(d + Sep + "entry.cfg")) { Prepare(iso, efi); continue; }
+                    using (var r = new IsoReader(iso)) WriteEntries(d, Path.GetFileName(iso), r);
+                }
                 catch (InvalidDataException) { }   // damaged: leave it as it was
             }
         }

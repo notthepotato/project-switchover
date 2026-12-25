@@ -34,6 +34,7 @@ namespace Switchover
         string kubuntuProblem;
         ThisPC.Encryption bitlocker;
         int room = -1;                    // -1: still looking
+        bool suggested;
         int unused;                       // GB on Windows' disk that no partition uses
         bool? fastStartup, clockUtc;
         bool keyNoted;
@@ -102,7 +103,7 @@ namespace Switchover
         {
             FindDrives();
             FindKubuntu();
-            InBackground(ThisPC.BitLocker, b => { bitlocker = b; SuggestRoom(); }, e => bitlocker = new ThisPC.Encryption());
+            FindBitLocker();
             InBackground(() => new[] { ThisPC.FastStartup, ThisPC.ClockInUtc }, r => { fastStartup = r[0]; clockUtc = r[1]; }, e => { fastStartup = clockUtc = null; });
             InBackground(() => new[] { ThisPC.RoomForLinux(), ThisPC.UnusedSpace() }, r => { room = r[0]; unused = r[1]; wantGB = Math.Max(25, Math.Min(wantGB, room)); SuggestRoom(); }, e => room = 0);
         }
@@ -110,7 +111,15 @@ namespace Switchover
         /// <summary>An encrypted drive has to be made smaller here, but not again when that was done before.</summary>
         void SuggestRoom()
         {
-            if (bitlocker != null && room >= 0) wantRoom = Encrypted && unused < 25;
+            if (suggested || bitlocker == null || room < 0) return;
+            suggested = true;     // once: after that it's up to them
+            wantRoom = Encrypted && unused < 25;
+        }
+
+        void FindBitLocker()
+        {
+            bitlocker = null;
+            InBackground(ThisPC.BitLocker, b => { bitlocker = b; SuggestRoom(); }, e => bitlocker = new ThisPC.Encryption());
         }
 
         void FindDrives()
@@ -120,9 +129,13 @@ namespace Switchover
                 drives = d;
                 // Pick it for them only at first, and never what could be a backup drive
                 bool first = plan.Drive == null && page < 2;
-                plan.Drive = d.FirstOrDefault(x => x.Same(plan.Drive)) ?? (first && d.Count == 1 && !d[0].Precious ? d[0] : null);
-                if (plan.Drive == null) plan.Keep = false;
-                else plan.Keep = plan.Drive.ExistingStick != null && plan.Keep;
+                plan.Drive = d.FirstOrDefault(x => x.Same(plan.Drive));
+                plan.Keep = plan.Keep && plan.Drive?.ExistingStick != null;
+                if (first && d.Count == 1 && (d[0].ExistingStick != null || !d[0].Precious))
+                {
+                    plan.Drive = d[0];
+                    plan.Keep = d[0].ExistingStick != null;
+                }
             }, e => drives = new List<UsbDrive>());
         }
 
@@ -198,7 +211,7 @@ namespace Switchover
             f.Text("8 GB or bigger. Plug it in now if you haven't yet.");
             f.Gap();
             foreach (var d in drives)
-                f.Radio(d.Name + (d.Labels == "" ? "" : " \"" + d.Labels + "\""), Switchover.Text.Size(d.Size) + (d.Letters == "" ? "" : ", drive " + d.Letters) + (d.Used > 100000000 ? ", holds " + Switchover.Text.Size(d.Used) : "") + (d.ExistingStick != null ? ", already a Switchover stick" : ""),
+                f.Radio(d.Name + (d.Labels == "" ? "" : " \"" + d.Labels + "\""), Switchover.Text.Size(d.Size) + (d.Letters == "" ? "" : ", drive " + d.Letters) + (d.Used > 100000000 ? ", holds " + Switchover.Text.Size(d.Used) : "") + (d.Unreadable ? ", has something Windows can't read" : "") + (d.ExistingStick != null ? ", already a Switchover stick" : ""),
                     d.Same(plan.Drive), () => { if (d.Same(plan.Drive)) return; plan.Drive = d; plan.Keep = d.ExistingStick != null; BeginInvoke(new Action(() => Show(page))); });
             if (drives.Count == 0) f.Text("No USB drives found.", Soft);
             f.Link("Look again", FindDrives);
@@ -208,9 +221,15 @@ namespace Switchover
                 f.Check("Keep what's on it", "Only update Switchover and add the Linux you pick next.", plan.Keep, v => { plan.Keep = v; BeginInvoke(new Action(() => Show(page))); });
             }
             if (plan.Drive != null && !plan.Keep)
-                f.Note(plan.Drive.Precious ? "This looks like a drive for backups or files, not an empty stick. Everything on it will be erased." : "Everything on this drive will be erased.");
+                f.Note((plan.Drive.Precious ? Why(plan.Drive) + " " : "") + "Everything on this drive will be erased.");
             if (plan.Drive != null && !plan.Keep && plan.Drive.Size < 7000000000) { f.Note("This one is too small for Kubuntu."); }
             next.Enabled = plan.Drive != null && plan.Drive.Size > 3000000000;
+        }
+
+        static string Why(UsbDrive d)
+        {
+            return d.Unreadable ? "Windows can't read everything on this drive. It may be encrypted, or from a Mac or Linux PC, and hold somebody's files."
+                : "This looks like a drive for backups or files, not an empty stick.";
         }
 
         void LinuxPage(Flow f)
@@ -248,6 +267,10 @@ namespace Switchover
         bool Encrypted => bitlocker != null && bitlocker.Encrypted;
         bool ForThisPC => plan.Way != Way.StickOnly;
 
+        /// <summary>Nobody goes past the "This PC" page without having seen what it says about the encryption.</summary>
+        bool PCReady => bitlocker != null && (!Encrypted || (keyNoted || (bitlocker.RecoveryKey == null && !bitlocker.On))
+            && (plan.Way != Way.DualBoot || bitlocker.Halfway || room >= 0));
+
         void PCPage(Flow f)
         {
             if (!ForThisPC)
@@ -256,6 +279,7 @@ namespace Switchover
                 f.Text("You're only making the stick. On the PC you want to switch, run this again and choose how you're switching: you can keep what's on the stick.");
                 return;
             }
+            next.Enabled = PCReady;
             f.Title("Get Windows ready");
             f.Text("Untick anything you don't want.");
             f.Gap();
@@ -268,13 +292,18 @@ namespace Switchover
                 {
                     f.Text("Linux needs this key to read your files. Windows may ask for it too. Write it down or take a photo of it:");
                     f.Key(bitlocker.RecoveryKey);
-                    f.Check("I've saved the key", "Not on this PC: you need it when Windows isn't running.", keyNoted, v => { keyNoted = v; next.Enabled = v; });
-                    next.Enabled = keyNoted;
+                    f.Check("I've saved the key", "Not on this PC: you need it when Windows isn't running.", keyNoted, v => { keyNoted = v; next.Enabled = PCReady; });
                     f.Check("Also save it to the stick", "Anyone who has the stick could then read this PC's drive.", wantKey, v => wantKey = v);
                 }
                 else if (!bitlocker.On && !bitlocker.Halfway) f.Text("But it isn't locked: it has no recovery key yet, usually because Windows is waiting for you to sign in with a Microsoft account. Until it locks the drive, Linux can open it without a key.");
                 else if (!bitlocker.On) { }
-                else f.Note("No recovery key was found. Look for it at aka.ms/myrecoverykey before you go on: Linux needs it to read your files.");
+                else
+                {
+                    f.Note("No recovery key was found. Linux needs one to read your files, and if Windows ever asks for one, nothing else opens the drive. Make one first: open Command Prompt as administrator, run this, and write down the 48 digits it shows.");
+                    f.Key("manage-bde -protectors -add " + ThisPC.SystemDrive + " -RecoveryPassword");
+                    f.Link("Look again", () => { keyNoted = false; FindBitLocker(); BeginInvoke(new Action(() => Show(page))); });
+                    f.Check("Go on without a key", "Only if everything on this drive is backed up somewhere else.", keyNoted, v => { keyNoted = v; next.Enabled = PCReady; });
+                }
                 if (bitlocker.On) f.Check("Pause BitLocker until Windows next starts", "So a changed boot menu doesn't make Windows ask for the key.", wantPause, v => wantPause = v);
                 f.Gap();
             }
@@ -287,8 +316,8 @@ namespace Switchover
                 if (clockUtc == true) f.Text("\u2713  The clock already works with Linux.", Soft);
                 else f.Check("Keep the clock right in both", "Windows and Linux read the PC's clock differently. Without this the time jumps by hours.", wantClock, v => wantClock = v);
                 if (unused >= 25) f.Text("\u2713  Windows' disk already has " + unused + " GB of free space for Linux.", Soft);
-                if (room < 0) f.Text("Checking how much room there is for Linux...", Soft);
-                else if (bitlocker != null && bitlocker.Halfway) f.Text("Room for Linux can be made when Windows is done with the encryption.", Soft);
+                if (room < 0 || bitlocker == null) f.Text("Checking how much room there is for Linux...", Soft);
+                else if (bitlocker.Halfway) f.Text("Room for Linux can be made when Windows is done with the encryption.", Soft);
                 else if (room < 25 && unused >= 25) { }
                 else if (room < 25)
                     f.Note("Drive " + ThisPC.SystemDrive + " can't give up enough space for Linux (" + room + " GB; it needs 25 or more). Free up some space, or install Linux on another drive.");
@@ -353,8 +382,10 @@ namespace Switchover
 
         void Start()
         {
-            if (!plan.Keep && !plan.Drive.Same(agreed)) { Show(4); return; }
-            if (!plan.Keep && plan.Drive.Precious && MessageBox.Show(this, "Really erase " + plan.Drive + "?\n\nIt looks like a drive for backups or files, not an empty stick. Everything on it will be gone.",
+            // A copy: a search for drives that's still going must not change what was agreed to
+            var plan = this.plan.Copy();
+            if (plan.Drive == null || !plan.Keep && !plan.Drive.Same(agreed)) { Show(4); return; }
+            if (!plan.Keep && plan.Drive.Precious && MessageBox.Show(this, "Really erase " + plan.Drive + "?\n\n" + Why(plan.Drive) + " Everything on it will be gone.",
                 Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             Show(5);
             busy = true;
@@ -446,9 +477,15 @@ namespace Switchover
             }
             else f.Bullet("Plug the stick into the other PC and press F12, F11, F8 or Esc while it starts, then pick the USB stick.", n++ + ".");
             if (plan.Way == Way.Replace)
-                f.Bullet("Start Kubuntu without installing it, open the SWITCHOVER drive, run Run-Switchover.sh, and save a bundle to another USB drive. Only then install Kubuntu over Windows.", n++ + ".");
+                f.Bullet("Start Kubuntu without installing it, open the SWITCHOVER drive, run Run-Switchover.sh, and save a bundle to another USB drive. Unplug that drive, and only then install Kubuntu over Windows. That erases the whole disk, also other drives on it, such as D:.", n++ + ".");
             else if (plan.Way == Way.DualBoot)
-                f.Bullet((job.MadeRoom || unused >= 25 ? "Install Kubuntu into the free space" : "Install Kubuntu alongside Windows") + ". Don't pick \"Erase disk\". Then start your new Linux, open the SWITCHOVER drive and run Run-Switchover.sh.", n++ + ".");
+            {
+                bool space = job.MadeRoom || unused >= 25;
+                if (!space && Encrypted)
+                    f.Note("Don't install Linux yet: there's no room for it, and its installer can't make an encrypted drive smaller. Run Setup again and make room" + (bitlocker.Halfway ? " when Windows is done with the encryption" : "") + ".");
+                f.Bullet((space ? "In Kubuntu's installer choose \"Replace a partition\" and click the grey free space, never one of Windows' partitions." : Encrypted ? "Once there's free space, install Kubuntu into it." : "Install Kubuntu alongside Windows.")
+                    + " Don't pick \"Erase disk\": that deletes Windows. Then start your new Linux, open the SWITCHOVER drive and run Run-Switchover.sh.", n++ + ".");
+            }
             f.Bullet("The whole guide is in START HERE.txt on the stick.", n + ".");
             if (ForThisPC)
             {
@@ -635,6 +672,10 @@ namespace Switchover
                 f.bitlocker = new ThisPC.Encryption { Known = true, Encrypted = true };
                 f.Show(3);
                 f.Picture(folder, StepNames[3] + ", encrypted but not locked");
+                f.bitlocker = new ThisPC.Encryption { Known = true, Encrypted = true, On = true };
+                f.keyNoted = false;
+                f.Show(3);
+                f.Picture(folder, StepNames[3] + ", no key");
                 var job = new Job(f.plan, CancellationToken.None) { MadeRoom = true };
                 job.Done.AddRange(new[] { "Made the Switchover stick (E:)", "Downloaded kubuntu-26.04.1-desktop-amd64.iso and checked it", "Saved 7 Wi-Fi networks to the stick", "Turned off Fast Startup", "Made 60 GB of room for Linux" });
                 f.DonePage(job);
