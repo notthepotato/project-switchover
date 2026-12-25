@@ -104,7 +104,7 @@ namespace Switchover
             {
                 p["DisableCount"] = 1u;
                 using (var r = v.InvokeMethod("DisableKeyProtectors", p, null))
-                    if (Convert.ToUInt32(r["ReturnValue"]) != 0) throw new IOException("Windows refused (error 0x" + Convert.ToUInt32(r["ReturnValue"]).ToString("X") + ")");
+                    if (Convert.ToUInt32(r["ReturnValue"]) != 0) throw new IOException("Windows refused (error 0x" + Convert.ToUInt32(r["ReturnValue"]).ToString("X") + "). Have the recovery key ready: Windows may ask for it once.");
             }
         }
 

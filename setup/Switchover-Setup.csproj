@@ -7,7 +7,7 @@
     <AssemblyName>Switchover-Setup</AssemblyName>
     <RootNamespace>Switchover</RootNamespace>
     <LangVersion>latest</LangVersion>
-    <Version>0.3.5</Version>
+    <Version>0.3.6</Version>
     <Product>Switchover</Product>
     <AssemblyTitle>Switchover Setup</AssemblyTitle>
     <Company>notthepotato</Company>

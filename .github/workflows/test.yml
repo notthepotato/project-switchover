@@ -144,6 +144,9 @@ jobs:
           path: out/stick.vhd
           compression-level: 1
           retention-days: 3
+      - name: The BitLocker steps
+        shell: powershell
+        run: .\tests\bitlocker_test.ps1 -Exe .\Switchover-Setup.exe -Out bitlocker
 
   setup-stick-boots:
     needs: setup-on-windows

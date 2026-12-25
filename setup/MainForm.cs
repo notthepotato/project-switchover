@@ -299,7 +299,7 @@ namespace Switchover
                 else if (!bitlocker.On) { }
                 else
                 {
-                    f.Note("No recovery key was found. Linux needs one to read your files, and if Windows ever asks for one, nothing else opens the drive. Make one first: open Command Prompt as administrator, run this, and write down the 48 digits it shows.");
+                    f.Note("No recovery key was found. Linux needs one to read your files, and if Windows ever asks for one, nothing else opens the drive. Make one first: right-click the Start button, choose Terminal (Admin) or Command Prompt (Admin), and run this. Write down the 48 digits it shows, then click Look again.");
                     f.Key("manage-bde -protectors -add " + ThisPC.SystemDrive + " -RecoveryPassword");
                     f.Link("Look again", () => { keyNoted = false; FindBitLocker(); BeginInvoke(new Action(() => Show(page))); });
                     f.Check("Go on without a key", "Only if everything on this drive is backed up somewhere else.", keyNoted, v => { keyNoted = v; next.Enabled = PCReady; });
@@ -468,7 +468,7 @@ namespace Switchover
             foreach (var p in job.Problems) f.Note(p);
             foreach (var d in job.Done) f.Bullet(d, "\u2713");
             f.Gap();
-            f.Heading("What's next");
+            f.Heading(ForThisPC ? "What's next (take a photo of this: it's gone after the restart)" : "What's next");
             int n = 1;
             if (ForThisPC)
             {
