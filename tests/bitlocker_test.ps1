@@ -61,11 +61,22 @@ Check 'the encrypted drive is 30 GB smaller' ([math]::Abs($size - (Get-Partition
 Check 'it is still encrypted' ((Get-BitLockerVolume W:).ProtectionStatus -eq 'On')
 manage-bde -lock W: -ForceDismount | Out-Host
 Check 'locked' ((Get-BitLockerVolume W:).LockStatus -eq 'Locked')
-$log = Setup 'locked.log' 1 @('--any-disk', '--disk', $n, '--bitlocker')
 manage-bde -unlock W: -RecoveryPassword $key | Out-Host
 Check 'the key opens it, and the file is intact' ((Get-FileHash W:\mine.bin).Hash -eq $hash)
 chkdsk W: | Out-Host
 Check 'chkdsk finds nothing wrong' ($LASTEXITCODE -eq 0)
 
-$log = Setup 'pause.log' 0 @('--any-disk', '--disk', $stick, '--keep', '--pause-bitlocker')
+$env:SystemDrive = 'W:'
+$p = Start-Process $Exe -PassThru -Wait -ArgumentList '--log', "`"$Out\pause.log`"", '--any-disk', '--disk', $stick, '--keep', '--pause-bitlocker'
+$env:SystemDrive = 'C:'
+Get-Content "$Out\pause.log" | Out-Host
 manage-bde -status W: | Out-Host
+manage-bde -protectors -enable W: | Out-Host
+# (exploring) what Windows answers for each count, then what Setup does
+$v = Get-CimInstance -Namespace root\CIMV2\Security\MicrosoftVolumeEncryption -ClassName Win32_EncryptableVolume -Filter "DriveLetter='W:'"
+foreach ($c in 1, 0) {
+    $r = Invoke-CimMethod -InputObject $v -MethodName DisableKeyProtectors -Arguments @{DisableCount = [uint32]$c}
+    Write-Host ("count $c -> 0x{0:X}, protection {1}" -f $r.ReturnValue, (Get-BitLockerVolume W:).ProtectionStatus)
+    Invoke-CimMethod -InputObject $v -MethodName EnableKeyProtectors | Out-Host
+}
+"select vdisk file=`"$Out\stick.vhd`"`r`ndetach vdisk`r`nselect vdisk file=`"$Out\windows.vhdx`"`r`ndetach vdisk" | diskpart | Out-Host
