@@ -30,7 +30,8 @@ namespace Switchover
         /// <summary>
         /// The same without the window, for tests:
         ///   Switchover-Setup.exe --log FILE --disk N [--any-disk] [--keep] [--iso FILE | --kubuntu]
-        ///       [--wifi] [--fast-startup-off] [--clock] [--room GB]
+        ///       [--wifi] [--fast-startup-off] [--clock] [--room GB] [--pause-bitlocker]
+        ///   Switchover-Setup.exe --log FILE --bitlocker      only says what it knows about Windows' drive
         /// It has no questions: --disk erases that drive.
         /// </summary>
         static int Automatic(string[] args)
@@ -55,6 +56,12 @@ namespace Switchover
                         case "--wifi": plan.Wifi = true; break;
                         case "--fast-startup-off": plan.FastStartupOff = true; break;
                         case "--clock": plan.Clock = true; break;
+                        case "--pause-bitlocker": plan.PauseBitLocker = true; break;
+                        case "--bitlocker":
+                            var e = ThisPC.BitLocker();
+                            say("known " + e.Known + ", encrypted " + e.Encrypted + ", on " + e.On + ", halfway " + e.Halfway + ", percent " + e.Percent + ", key " + (e.RecoveryKey ?? "none"));
+                            say("room " + ThisPC.RoomForLinux() + ", unused " + ThisPC.UnusedSpace());
+                            return 0;
                         case "--room": plan.RoomGB = int.Parse(left.Dequeue()); break;
                         default: throw new ArgumentException("Unknown option. See Program.cs.");
                     }
@@ -66,7 +73,7 @@ namespace Switchover
                 foreach (var p in job.Problems) say("problem: " + p);
                 return job.Problems.Count == 0 ? 0 : 3;
             }
-            catch (Exception e) { say("failed: " + e); return 1; }
+            catch (Exception x) { say("failed: " + x); return 1; }
         }
     }
 }
