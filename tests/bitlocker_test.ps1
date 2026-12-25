@@ -71,7 +71,13 @@ Check 'chkdsk finds nothing wrong' ($LASTEXITCODE -eq 0)
 $stick = @(Get-Disk | Where-Object FriendlyName -like '*Virtual Disk*' | Where-Object Size -eq 4GB)[0].Number
 
 # Pausing. Windows only does that on the drive it runs from, so this needs the test machine's own C:
-manage-bde -on C: -RecoveryPassword -UsedSpaceOnly -SkipHardwareTest | Out-Host
+# It has no TPM chip, so a policy has to allow a password instead.
+$policy = 'HKLM:\SOFTWARE\Policies\Microsoft\FVE'
+New-Item -Force $policy | Out-Null
+Set-ItemProperty $policy -Name UseAdvancedStartup -Value 1 -Type DWord
+Set-ItemProperty $policy -Name EnableBDEWithNoTPM -Value 1 -Type DWord
+$password = ConvertTo-SecureString 'Only-a-test-1' -AsPlainText -Force
+Enable-BitLocker C: -PasswordProtector -Password $password -UsedSpaceOnly -SkipHardwareTest | Out-Host
 manage-bde -pause C: | Out-Host
 $c = Get-CimInstance -Namespace root\CIMV2\Security\MicrosoftVolumeEncryption -ClassName Win32_EncryptableVolume -Filter "DriveLetter='C:'"
 function Pauses { (Invoke-CimMethod -InputObject $c -MethodName GetSuspendCount).SuspendCount }
